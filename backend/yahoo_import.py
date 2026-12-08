@@ -94,6 +94,87 @@ def merge_vault(imports):
     d['standings'].sort(key=lambda x:(-x['y'],x['rank']))
     return d
 
+
+def championship_pairs(d, saved, week):
+    s=[x for x in d['standings'] if x['y']==SEASON]
+    if len(s)!=14 or any(x['g']!=14 for x in s):
+        raise ImportProblem('Importa primero la temporada regular completa (W14).')
+    s.sort(key=lambda x:x['rank'])
+    if len({(2*x['w']+x['t'],x['pf']) for x in s})!=len(s):
+        raise ImportProblem('Hay un empate exacto en récord y PF. Verifica los seeds oficiales antes de importar.')
+    ids=[x['id'] for x in s]
+    pairs15=[(ids[3],ids[4]),(ids[2],ids[5])]
+    def winner(w,pair):
+        g=next((x for x in saved if x['w']==w and {x['ia'],x['ib']}==set(pair)),None)
+        if not g: raise ImportProblem('Importa primero la ronda anterior.')
+        return g['ia'] if g['win']==1 else g['ib']
+    if week==15: return pairs15
+    pairs16=[(ids[0],winner(15,pairs15[0])),(ids[1],winner(15,pairs15[1]))]
+    if week==16: return pairs16
+    if week==17: return [(winner(16,pairs16[0]),winner(16,pairs16[1]))]
+    raise ImportProblem('Solo W15–17.')
+
+def championship_games(d,saved,week,raw):
+    pairs=championship_pairs(d,saved,week)
+    if not isinstance(raw,list) or len(raw)!=len(pairs):
+        raise ImportProblem('Número de cruces de campeonato incorrecto.')
+    games=[]
+    for pair, r in zip(pairs,raw):
+        if not isinstance(r,dict) or {r.get('ia'),r.get('ib')}!=set(pair):
+            raise ImportProblem('Los IDs no coinciden con el cuadro previsto. Revisa Yahoo.')
+        ia,ib=r['ia'],r['ib']
+        sa,sb=r.get('sa'),r.get('sb')
+        if type(sa) is not int or type(sb) is not int or abs(sa)>100000 or abs(sb)>100000:
+            raise ImportProblem('Introduce marcadores definitivos en céntimos.')
+        if sa==sb:
+            h=sum((1 if g['win']==1 else -1 if g['win']==2 else 0)*(1 if g['ia']==ia else -1) for g in d['matches'] if g['y']==SEASON and g['p']=='regular' and {g['ia'],g['ib']}=={ia,ib})
+            win=1 if h>0 else 2 if h<0 else 0
+            if not win: raise ImportProblem('Empate sin resolución por récord cara a cara. Revisión manual.')
+        else: win=1 if sa>sb else 2
+        a,b=TEAMS[ia],TEAMS[ib]
+        games.append(dict(y=SEASON,l=LEAGUE,w=week,ia=ia,ib=ib,ta=a['team'],tb=b['team'],a=a['n'],b=b['n'],sa=sa,sb=sb,win=win,p='playoff:'+{15:'Quarterfinal',16:'Semifinal',17:'Final'}[week]))
+    return games
+
+def parse_championship_html(raw,week,pairs):
+    if len(raw)>MAX_BYTES: raise ImportProblem('Archivo demasiado grande.')
+    try: html=raw.decode('utf-8-sig')
+    except UnicodeDecodeError: raise ImportProblem('Guarda el HTML en UTF-8.')
+    head=BeautifulSoup(html.split('</head>',1)[0],'html.parser')
+    c=head.select_one('link[rel=canonical]')
+    if not c: raise ImportProblem('Falta URL canónica.')
+    u=urlsplit(c.get('href','')); q=parse_qs(u.query)
+    if u.scheme!='https' or u.hostname!='football.fantasysports.yahoo.com' or u.path.rstrip('/') not in {f'/f1/{LEAGUE}',f'/{SEASON}/f1/{LEAGUE}'} or q.get('module')!=['matchups'] or q.get('matchup_week')!=[str(week)]:
+        raise ImportProblem('HTML de liga o semana incorrecta.')
+    if not re.search(r'<title>\s*JABA LEAGUE\s*\|',html,re.I): raise ImportProblem('No es JABA LEAGUE.')
+    start=html.find(f'Week {week} Matchups');end=html.find('</section>',start)
+    if start<0 or end<0: raise ImportProblem('No se encuentra el cuadro de enfrentamientos.')
+    block=BeautifulSoup(html[start:end],'html.parser')
+    if not any(str(t).strip()=='Final results' for t in block.strings):
+        raise ImportProblem('Yahoo no indica Final results.')
+    found={}
+    for li in block.select('li.Listitem'):
+        label=li.find_previous('p')
+        if not label or norm(label.get_text(' ',strip=True))!='championship bracket': continue
+        target=urlsplit(li.get('data-target','')); tq=parse_qs(target.query)
+        if target.path not in {f'/f1/{LEAGUE}/matchup',f'/{SEASON}/f1/{LEAGUE}/matchup'} or tq.get('week')!=[str(week)]: continue
+        try: ids=frozenset((int(tq['mid1'][0]),int(tq['mid2'][0])))
+        except (KeyError,ValueError,IndexError): continue
+        if ids not in [frozenset(x) for x in pairs]: continue
+        vals={}
+        for side in li.select('div.Grid-u-6-13'):
+            a=side.select_one('a.F-link');score=side.select_one('div.Fz-lg')
+            if not a or not score: raise ImportProblem('Cruce de campeonato incompleto.')
+            link=urlsplit(a.get('href',''));mt=re.fullmatch(r'(?:/2026)?/f1/960962/(\d+)',link.path)
+            if not mt or (link.netloc and link.hostname!='football.fantasysports.yahoo.com'): raise ImportProblem('URL de equipo incompatible.')
+            tid=int(mt.group(1));v=score.get_text(strip=True)
+            if tid not in ids or tid in vals or norm(a.get_text(' ',strip=True))!=norm(TEAMS[tid]['team']) or not re.fullmatch(r'-?\d{1,4}\.\d{2}',v):
+                raise ImportProblem('Equipo o marcador incompatible.')
+            vals[tid]=int(Decimal(v)*100)
+        if set(vals)!=ids or ids in found: raise ImportProblem('Cruce de campeonato duplicado o incompleto.')
+        found[ids]=vals
+    if len(found)!=len(pairs): raise ImportProblem('No se localizaron todos los cruces previstos. Revisa el formato Yahoo; no se guarda nada.')
+    return [dict(ia=a,ib=b,sa=found[frozenset((a,b))][a],sb=found[frozenset((a,b))][b]) for a,b in pairs]
+
 def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,Pick,matchup_locked,cumulative_points_through,points):
     class YahooWeekImport(Base):
         __tablename__='yahoo_week_imports'
@@ -163,4 +244,50 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
     @app.get('/history/vault',dependencies=[Depends(get_current_user)])
     def vault(db=Depends(get_db)):
         return merge_vault(db.query(YahooWeekImport).filter_by(season=SEASON,league_id=LEAGUE).all())
+
+    class ChampionshipImport(Base):
+        __tablename__='jaba_championship_imports'
+        id=Column(Integer,primary_key=True)
+        season=Column(Integer,nullable=False)
+        league_id=Column(Integer,nullable=False)
+        week=Column(Integer,nullable=False)
+        sha256=Column(String(64),nullable=False)
+        payload=Column(Text,nullable=False)
+        __table_args__=(UniqueConstraint('season','league_id','week',name='uq_jaba_championship_week'),)
+    ChampionshipImport.__table__.create(engine,checkfirst=True)
+    def regular(db):
+        return merge_vault(db.query(YahooWeekImport).filter_by(season=SEASON,league_id=LEAGUE).all())
+    def post_rows(db):
+        return db.query(ChampionshipImport).filter_by(season=SEASON,league_id=LEAGUE).order_by(ChampionshipImport.week).all()
+    def post_games(db):
+        return [g for r in post_rows(db) for g in json.loads(r.payload)]
+    def post_preview(db,week,raw):
+        d=regular(db);saved=post_games(db)
+        pairs=championship_pairs(d,saved,week)
+        games=championship_games(d,saved,week,parse_championship_html(raw,week,pairs))
+        sha=digest(games)
+        old=next((r for r in post_rows(db) if r.week==week),None)
+        if old and old.sha256!=sha: raise ImportProblem('Ronda ya registrada con otros marcadores. No se sobrescribe.')
+        return games,sha,old
+    @app.get('/history/championship',dependencies=[Depends(get_current_user)])
+    def championship(db=Depends(get_db)):
+        d=regular(db)
+        return {'standings':[x for x in d['standings'] if x['y']==SEASON],'games':post_games(db)}
+    @app.post('/admin/championship/{week}/preview',dependencies=[Depends(require_admin),Depends(get_current_user)])
+    async def preview_championship(week:int,request:Request,db=Depends(get_db)):
+        try:
+            games,sha,old=post_preview(db,week,await read(request))
+            return {'week':week,'games':games,'digest':sha,'already_imported':bool(old)}
+        except ImportProblem as e: raise HTTPException(409,str(e))
+    @app.post('/admin/championship/{week}/confirm',dependencies=[Depends(require_admin),Depends(get_current_user)])
+    async def confirm_championship(week:int,request:Request,x_import_digest:str=Header(...),db=Depends(get_db)):
+        try:
+            games,sha,old=post_preview(db,week,await read(request))
+            if sha!=x_import_digest: raise ImportProblem('El archivo cambió; vuelve a previsualizar.')
+            if not old:
+                db.add(ChampionshipImport(season=SEASON,league_id=LEAGUE,week=week,sha256=sha,payload=json.dumps(games,ensure_ascii=False)))
+                db.commit()
+            return {'saved':True,'week':week,'games':games}
+        except ImportProblem as e: db.rollback();raise HTTPException(409,str(e))
+        except IntegrityError: db.rollback();raise HTTPException(409,'Importación concurrente; vuelve a previsualizar.')
     return existing
