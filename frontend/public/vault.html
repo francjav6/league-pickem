@@ -182,15 +182,23 @@ function advancedModule(ctx, fallback) {
    }
    return out.sort((x,y)=>bits(x.mask)-bits(y.mask)).slice(0,2);
   }
-  const gameLabel=(j,v)=>{const m=a.sch[j],win=v&m.bit?m.b:m.a;return esc(win)+" gana W"+m.w};
   function pathLabel(i,own,mask){return own.map(j=>{const [x,y,w]=a.g[j],win=mask&(1<<j)?y:x;return "W"+w+" "+(win===i?"gana":"pierde")}).join(" · ")}
   function outcome(i,ownMask,ownValue,v,pv,kind){
-   const free=(lim-1)^ownMask;let count=0,s=0,possible=0;for(let x=free;;x=(x-1)&free){count++;s+=v[ownValue|x];possible+=pv[ownValue|x];if(x===0)break}
+   const free=(lim-1)^ownMask;let count=0,s=0,possible=0,borderline=-1;for(let x=free;;x=(x-1)&free){const mask=ownValue|x;count++;s+=v[mask];possible+=pv[mask];if(pv[mask]&&!v[mask])borderline=mask;if(x===0)break}
    if(!possible)return '<span class="jb-out">Sin opciones de '+kind+'</span>';
    if(s===count)return '<span class="jb-in">'+(kind==="bye"?"Bye asegurado":"Clasifica sin ayuda")+'</span>';
-   const conditions=cubes(v,ownMask,ownValue);
+   const conditions=cubes(s?v:pv,ownMask,ownValue);
    const desc=conditions.map(c=>{const names=[];for(let j=0;j<k;j++)if(c.mask&(1<<j)){const m=a.sch[j];names.push(esc(c.val&(1<<j)?m.b:m.a)+" gana W"+m.w)}return names.join(" + ")}).filter(Boolean);
-   return '<span class="jb-bubble">'+(s?"Puede asegurar "+kind:"Depende del desempate y otros resultados")+'</span>'+(desc.length?'<small>Ejemplos suficientes: '+desc.join(" <b>o</b> ")+'</small>':'')+'<small>'+s+'/'+count+' combinaciones seguras · '+possible+'/'+count+' con opción</small>';
+   let pfDetail="";
+   if(a.lastWeek===13&&borderline>=0){
+    const w=base.slice(),winners=[];for(let j=0;j<k;j++){const [x,y]=a.g[j],win=borderline&(1<<j)?y:x;w[win]+=2;if(!(ownMask&(1<<j)))winners.push(esc(a.rs[win].n))}
+    const hi=w.filter(x=>x>w[i]).length,tied=w.map((x,j)=>x===w[i]&&j!==i?j:-1).filter(j=>j>=0),limit=kind==="bye"?2:6,need=tied.length-(limit-hi-1);
+    if(need>0&&need<=tied.length){
+     const gaps=tied.map(j=>{const gap=a.rs[j].pf-a.rs[i].pf;return esc(a.rs[j].n)+": "+(gap>=0?"anotar más de "+p(gap)+" PF por encima":"no ceder "+p(-gap)+" PF o más")});
+     pfDetail='<details><summary>Ejemplo de desempate por PF</summary><small>Si ganan '+winners.join(", ")+', necesita superar en PF final a '+need+' de estos '+tied.length+' rivales empatados en récord. Diferencia de puntos de W14 respecto a cada rival:</small><small>'+gaps.join(" · ")+'</small><small>Igualdad exacta de PF: requiere verificar el desempate de Yahoo.</small></details>';
+    }
+   }
+   return '<span class="jb-bubble">'+(s?"Puede asegurar "+kind:"Depende del desempate y otros resultados")+'</span>'+(desc.length?'<small>'+(s?"Ejemplos suficientes: ":"Ejemplos que mantienen opciones: ")+desc.join(" <b>o</b> ")+'</small>':'')+'<small>'+s+'/'+count+' combinaciones seguras · '+possible+'/'+count+' con opción</small>'+pfDetail;
   }
   const cards=a.rs.map((x,i)=>{
    const own=a.g.map((m,j)=>m[0]===i||m[1]===i?j:-1).filter(j=>j>=0),ownMask=own.reduce((m,j)=>m|(1<<j),0),paths=[];
@@ -198,10 +206,10 @@ function advancedModule(ctx, fallback) {
    paths.sort((x,y)=>y.w-x.w||x.mask-y.mask);
    const state=a.minRank[i]>6?["ELIMINADO","out"]:a.maxRank[i]<=2?["BYE ASEGURADO","in"]:a.maxRank[i]<=6?["CLASIFICADO","in"]:["EN LA LUCHA","bubble"];
    const simple=a.req[i].findIndex(x=>x.count&&x.safe===x.count),possible=a.req[i].findIndex(x=>x.count&&x.possible>0);
-   const summary=state[1]==="out"?"No hay combinación de victorias y derrotas que lo clasifique.":state[0]==="BYE ASEGURADO"?"Ya tiene garantizado el descanso de W15.":state[0]==="CLASIFICADO"?"Tiene su plaza asegurada; aún puede mejorar seed.":simple>0?"Asegura plaza con "+simple+(simple===1?" victoria.":" victorias."):possible>=0?"Necesita "+(possible===0?"ayuda y/o desempate.":possible+(possible===1?" victoria como mínimo, más posibles ayudas.":" victorias como mínimo, más posibles ayudas.")):"";
-   return '<article class="jb-scenario"><div class="jb-scenario-top"><span class="jb-rank">#'+(i+1)+'</span><div>'+ml(x.n)+'<small>'+esc(x.team)+' · '+x.w+'–'+x.d+(x.t?'–'+x.t:'')+' · '+p(x.pf)+' PF</small></div><span class="jb-pill jb-'+state[1]+'">'+state[0]+'</span></div><p>'+esc(summary)+'</p><details><summary>Ver caminos de clasificación y bye</summary>'+paths.map(q=>'<div class="jb-path"><b>'+esc(pathLabel(i,own,q.mask))+'</b><div><small>PLAYOFF</small>'+outcome(i,ownMask,q.mask,safe[i],poss[i],"playoffs")+'</div><div><small>BYE</small>'+outcome(i,ownMask,q.mask,byes[i],byePoss[i],"bye")+'</div></div>').join("")+'</details></article>';
+   const summary=state[1]==="out"?"No hay combinación de victorias y derrotas que lo clasifique (sin empates de partidos).":state[0]==="BYE ASEGURADO"?"Ya tiene garantizado el descanso de W15.":state[0]==="CLASIFICADO"?"Tiene su plaza asegurada; aún puede mejorar seed.":simple>0?"Asegura plaza con "+simple+(simple===1?" victoria.":" victorias."):possible>=0?"Necesita "+(possible===0?"ayuda y/o desempate.":possible+(possible===1?" victoria como mínimo, más posibles ayudas.":" victorias como mínimo, más posibles ayudas.")):"";
+   return '<article class="jb-scenario"><div class="jb-scenario-top"><span class="jb-rank">#'+(i+1)+'</span><div>'+ml(x.n)+'<small>'+esc(x.team)+' · '+x.w+'–'+x.d+(x.t?'–'+x.t:'')+' · '+p(x.pf)+' PF</small></div><span class="jb-pill jb-'+state[1]+'">'+state[0]+'</span></div><p>'+esc(summary)+'</p><details'+(a.lastWeek===13&&state[1]==='bubble'?' open':'')+'><summary>Ver caminos de clasificación y bye</summary>'+paths.map(q=>'<div class="jb-path"><b>'+esc(pathLabel(i,own,q.mask))+'</b><div><small>PLAYOFF</small>'+outcome(i,ownMask,q.mask,safe[i],poss[i],"playoffs")+'</div><div><small>BYE</small>'+outcome(i,ownMask,q.mask,byes[i],byePoss[i],"bye")+'</div></div>').join("")+'</details></article>';
   });
-  const html='<section class="panel">'+head("WHO NEEDS WHAT","Últimas dos jornadas · W"+(a.lastWeek+1)+"–W14 · "+lim.toLocaleString()+" combinaciones de victorias y derrotas")+'<div class="jb-scenarios">'+cards.join("")+'</div><div class="note">Garantías conservadoras por récord: un empate en victorias se trata como un desempate todavía abierto. Las condiciones mostradas son ejemplos suficientes, no necesariamente todas las rutas. Las fracciones cuentan combinaciones, no probabilidades. No se incluyen empates de partidos futuros; el simulador permite introducirlos.</div></section>';
+  const html='<section class="panel">'+head("WHO NEEDS WHAT","Últimas dos jornadas · W"+(a.lastWeek+1)+"–W14 · "+lim.toLocaleString()+" combinaciones de victorias y derrotas")+'<div class="jb-scenarios">'+cards.join("")+'</div><div class="note">Garantías conservadoras por récord, suponiendo que los partidos pendientes no terminan empatados: un empate en victorias se trata como un desempate todavía abierto. Las condiciones mostradas son ejemplos suficientes, no necesariamente todas las rutas. Las fracciones cuentan combinaciones, no probabilidades. No se incluyen empates de partidos futuros; el simulador permite introducirlos.</div></section>';
   scenarioCache={key,html};return html;
  }
  async function refreshChampionship(render){
