@@ -153,6 +153,8 @@ def parse_championship_html(raw,week,pairs):
         raise ImportProblem('Yahoo no indica Final results.')
     found={}
     for li in block.select('li.Listitem'):
+        label=li.find_previous('p')
+        if not label or norm(label.get_text(' ',strip=True))!='championship bracket': continue
         target=urlsplit(li.get('data-target','')); tq=parse_qs(target.query)
         if target.path not in {f'/f1/{LEAGUE}/matchup',f'/{SEASON}/f1/{LEAGUE}/matchup'} or tq.get('week')!=[str(week)]: continue
         try: ids=frozenset((int(tq['mid1'][0]),int(tq['mid2'][0])))
