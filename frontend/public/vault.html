@@ -133,19 +133,19 @@ function advancedModule(ctx, fallback) {
   function sumW(r){return r.reduce((s,x)=>s+x.w,0)}
   return title("Power Rankings",`2026 · W${upto} · forma y rendimiento, no solo victorias`)+`<div class="filters">${select("adv-power",Array.from({length:Math.max(1,live)},(_,i)=>i+1),upto,"Semana")}</div><section class="panel">${head("Ranking semanal","40% últimas cinco · 30% temporada · 20% ELO · 10% penalización por variabilidad")}${table(["#","Manager","Power","Forma 5","Era adj.","ELO","Desv.","V eq./PJ"],a.map((x,i)=>[i+1,ml(x.n),`<b>${f(x.score,1)}</b>`,pct(x.recent),pct(x.season),Math.round(x.elo),pct(x.sd),`${x.w}/${x.g}`]))}<div class="note">Índice 100 + 100 × (0,4 × forma relativa + 0,3 × puntuación relativa + 0,2 × (ELO−1500)/400 − 0,1 × desviación relativa). Solo datos disponibles hasta la semana elegida.</div></section>`;
  }
+ function regularExtremes(teams){
+  const rate=t=>(t.w+t.t/2)/t.g;
+  const ranked=teams.slice().sort((a,b)=>rate(b)-rate(a)||b.pf-a.pf);
+  const winners=target=>ranked.filter(t=>rate(t)===rate(target)&&t.pf===target.pf);
+  return {best:winners(ranked[0]),worst:winners(ranked[ranked.length-1])};
+ }
  function regularSeasonAwards(standings){
   const seasons=[];
   for(const year of [...new Set(standings.map(t=>t.y))].sort((a,b)=>b-a)){
    const teams=standings.filter(t=>t.y===year&&t.g>0);
    if(teams.length<2)continue;
-   const rate=t=>(t.w+t.t/2)/t.g;
-   teams.sort((a,b)=>rate(b)-rate(a)||b.pf-a.pf);
-   const winners=target=>teams.filter(t=>rate(t)===rate(target)&&t.pf===target.pf);
    const provisional=teams.some(t=>!t.complete&&(year!==2026||t.g<14));
-   seasons.push({
-    year, label:String(year)+(provisional?" · Provisional":""),
-    best:winners(teams[0]), worst:winners(teams[teams.length-1])
-   });
+   seasons.push({year,provisional,label:String(year)+(provisional?" · Provisional":""),...regularExtremes(teams)});
   }
   return seasons;
  }
@@ -160,12 +160,15 @@ function advancedModule(ctx, fallback) {
   function add(label,x,k,format,desc){if(x)cards.push(record(label,format(x[k]),x.n,desc))}
   const goat=a.slice().sort((a,b)=>b.career-a.career||b.titles-a.titles||b.legacy-a.legacy||a.n.localeCompare(b.n))[0];if(!y)add("The GOAT",goat,"career",v=>f(v,2),"Palmarés, trayectoria y calidad");else{const c=ss.find(x=>x.y===y&&x.complete&&x.rank===1);if(c)cards.push(record("Champion","♛",c.n,"Campeón de "+y))}
   const seasons=regularSeasonAwards(ss);
-  const edition=y?seasons.find(row=>row.year===y):seasons[0];
+  const finalists=seasons.filter(row=>!row.provisional).flatMap(row=>[...row.best,...row.worst]);
+  const edition=y?seasons.find(row=>row.year===y):finalists.length?regularExtremes(finalists):null;
   const criteria="Porcentaje de victorias en fase regular. Cada empate vale media victoria. Desempate por puntos a favor (PF). Si también coinciden, se comparte el premio.";
   if(edition){
    for(const [label,group] of [["Regular Season MVP",edition.best],["Regular Season LVP",edition.worst]]){
-    cards.push(record(label,regularRecord(group[0]),group.map(t=>t.n).join(" / "),
-     edition.label+" · "+(group===edition.best?"Mejor récord":"Peor récord")+" · "+p(group[0].pf)+" PF"));
+    const names=group.map(t=>y?t.n:t.n+" · "+t.y).join(" / ");
+    const description=group===edition.best?"Mejor récord":"Peor récord";
+    const detail=y?edition.label+" · "+description:description+" histórico";
+    cards.push(record(label,regularRecord(group[0]),names,detail+" · "+p(group[0].pf)+" PF"));
    }
   }
   const awardCell=group=>group.map(t=>ml(t.n)+" · "+regularRecord(t)+" · "+p(t.pf)+" PF").join("<br>");
