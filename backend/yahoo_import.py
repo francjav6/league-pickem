@@ -65,12 +65,48 @@ def parse_html(raw, week):
             if not re.fullmatch(r'-?\d{1,4}\.\d{2}',v): raise ImportProblem('Marcador inválido o no definitivo.')
             pair.append((tid,int(Decimal(v)*100)))
         if {str(x[0]) for x in pair}!={*tq.get('mid1',[]),*tq.get('mid2',[])}: raise ImportProblem('IDs del partido no coinciden.')
-        (ia,sa),(ib,sb)=sorted(pair)
-        if sa==sb: raise ImportProblem('Empate: el Pick’em actual solo admite A/B. Revisión manual necesaria.')
-        a,b=TEAMS[ia],TEAMS[ib]
-        games.append(dict(y=SEASON,l=LEAGUE,w=week,ia=ia,ib=ib,ta=a['team'],tb=b['team'],a=a['n'],b=b['n'],sa=sa,sb=sb,win=1 if sa>sb else 2,p='regular'))
+        games.append(make_game(week, pair))
     if len(games)!=7 or seen!=set(TEAMS): raise ImportProblem('La jornada debe tener exactamente siete partidos y los catorce equipos.')
     return sorted(games,key=lambda x:(x['ia'],x['ib']))
+
+def make_game(week, pair):
+    (ia, sa), (ib, sb) = sorted(pair)
+    a, b = TEAMS[ia], TEAMS[ib]
+    if sa == sb:
+        raise ImportProblem(f"Empate entre {a['team']} y {b['team']}. Pick’em requiere un ganador.")
+    return dict(y=SEASON, l=LEAGUE, w=week, ia=ia, ib=ib, ta=a['team'], tb=b['team'],
+                a=a['n'], b=b['n'], sa=sa, sb=sb, win=1 if sa > sb else 2, p='regular')
+
+
+def parse_manual(raw, week):
+    if not 1 <= week <= MAX_WEEK:
+        raise ImportProblem('Solo se admiten semanas 1–14 de 2026.')
+    try:
+        rows = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ImportProblem('Formato de marcadores inválido.')
+    if not isinstance(rows, list) or len(rows) != 7:
+        raise ImportProblem('Completa los siete partidos de la jornada.')
+    team_ids = {norm(team['team']): tid for tid, team in TEAMS.items()}
+    seen = set()
+    games = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ImportProblem('Partido inválido.')
+        pair = []
+        for side in ('a', 'b'):
+            name = row.get('team_' + side)
+            tid = team_ids.get(norm(name)) if isinstance(name, str) else None
+            if tid is None or tid in seen:
+                raise ImportProblem('Equipo desconocido o repetido. Vuelve a cargar la jornada.')
+            seen.add(tid)
+            score = row.get('score_' + side)
+            if not isinstance(score, str) or not re.fullmatch(r'-?[0-9]{1,4}(?:[.,][0-9]{1,2})?', score.strip()):
+                raise ImportProblem(f'Marcador inválido para {name}. Usa hasta dos decimales.')
+            pair.append((tid, int(Decimal(score.strip().replace(',', '.')) * 100)))
+        games.append(make_game(week, pair))
+    return sorted(games, key=lambda game: (game['ia'], game['ib']))
+
 
 def signature(games):
     return sorted((min(g['ia'],g['ib']),max(g['ia'],g['ib']),g['sa'] if g['ia']<g['ib'] else g['sb'],g['sb'] if g['ia']<g['ib'] else g['sa']) for g in games)
@@ -108,12 +144,14 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
     YahooWeekImport.__table__.create(engine,checkfirst=True)
     def existing(db,week):
         return db.query(YahooWeekImport).filter_by(season=SEASON,league_id=LEAGUE,week=week).first()
-    async def read(request):
+    async def read_games(request, week):
         buf=bytearray()
         async for part in request.stream():
             if len(buf)+len(part)>MAX_BYTES: raise HTTPException(413,'Archivo demasiado grande (máx. 5 MiB).')
             buf.extend(part)
-        return bytes(buf)
+        media_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
+        parser = parse_manual if media_type == 'application/json' and not buf.lstrip().startswith(b'<') else parse_html
+        return parser(bytes(buf), week)
     def prepare(db,week,games,lock=False):
         q=db.query(Matchup).filter(Matchup.week==week).order_by(Matchup.id)
         rows=q.with_for_update().all() if lock else q.all()
@@ -144,13 +182,13 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
         return rows,winners,old,dict(week=week,season=SEASON,digest=digest(games),already_imported=bool(old),matchups=out,players=players,points_correct=points[0],points_incorrect=points[1],points_missing=points[2])
     @app.post('/admin/weeks/{week}/yahoo/preview',dependencies=[Depends(require_admin)])
     async def preview(week:int,request:Request,db=Depends(get_db)):
-        try: return prepare(db,week,parse_html(await read(request),week))[3]
+        try: return prepare(db,week,await read_games(request, week))[3]
         except ImportProblem as e: raise HTTPException(409,str(e))
     @app.post('/admin/weeks/{week}/yahoo/confirm',dependencies=[Depends(require_admin)])
     async def confirm(week:int,request:Request,x_import_digest:str=Header(...),db=Depends(get_db)):
         try:
-            games=parse_html(await read(request),week)
-            if digest(games)!=x_import_digest: raise ImportProblem('El archivo cambió; vuelve a previsualizar.')
+            games=await read_games(request, week)
+            if digest(games)!=x_import_digest: raise ImportProblem('Los marcadores cambiaron; vuelve a previsualizar.')
             rows,winners,old,result=prepare(db,week,games,lock=True)
             if not old:
                 for m in rows: m.winner_choice=winners[m.id];m.manually_locked=True
