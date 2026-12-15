@@ -302,7 +302,7 @@ function AdminView({ onBack, initialWeek = 1 }) {
         {message && <div className="success">{message}</div>}
       </section>
 
-      {results && <YahooImport key={week + ":" + adminKey} api={api} week={week} adminKey={adminKey} onApplied={load} />}
+      {results && <YahooImport matchups={results.matchups} key={week + ":" + adminKey} api={api} week={week} adminKey={adminKey} onApplied={load} />}
       {results && (
         <section className="panel admin-results-panel">
           <div className="scoreboard-title">
