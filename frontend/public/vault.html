@@ -133,15 +133,47 @@ function advancedModule(ctx, fallback) {
   function sumW(r){return r.reduce((s,x)=>s+x.w,0)}
   return title("Power Rankings",`2026 · W${upto} · forma y rendimiento, no solo victorias`)+`<div class="filters">${select("adv-power",Array.from({length:Math.max(1,live)},(_,i)=>i+1),upto,"Semana")}</div><section class="panel">${head("Ranking semanal","40% últimas cinco · 30% temporada · 20% ELO · 10% penalización por variabilidad")}${table(["#","Manager","Power","Forma 5","Era adj.","ELO","Desv.","V eq./PJ"],a.map((x,i)=>[i+1,ml(x.n),`<b>${f(x.score,1)}</b>`,pct(x.recent),pct(x.season),Math.round(x.elo),pct(x.sd),`${x.w}/${x.g}`]))}<div class="note">Índice 100 + 100 × (0,4 × forma relativa + 0,3 × puntuación relativa + 0,2 × (ELO−1500)/400 − 0,1 × desviación relativa). Solo datos disponibles hasta la semana elegida.</div></section>`;
  }
+ function regularSeasonAwards(standings){
+  const seasons=[];
+  for(const year of [...new Set(standings.map(t=>t.y))].sort((a,b)=>b-a)){
+   const teams=standings.filter(t=>t.y===year&&t.g>0);
+   if(teams.length<2)continue;
+   const rate=t=>(t.w+t.t/2)/t.g;
+   teams.sort((a,b)=>rate(b)-rate(a)||b.pf-a.pf);
+   const winners=target=>teams.filter(t=>rate(t)===rate(target)&&t.pf===target.pf);
+   const provisional=teams.some(t=>!t.complete&&(year!==2026||t.g<14));
+   seasons.push({
+    year, label:String(year)+(provisional?" · Provisional":""),
+    best:winners(teams[0]), worst:winners(teams[teams.length-1])
+   });
+  }
+  return seasons;
+ }
+ function regularRecord(t){
+  return t.w+"–"+t.d+(t.t?"–"+t.t:"");
+ }
  function awards(){
+  if(awardYear!=="all"&&!currentS().some(t=>t.y===+awardYear))awardYear="all";
   const a=analysis().list,ss=currentS(),mm=currentM(),y=awardYear==="all"?null:+awardYear,reg=mm.filter(m=>m.p==="regular"&&(!y||m.y===y)),groups=new Map(),data=new Map();for(const m of reg){if(!groups.has(m.y+":"+m.w))groups.set(m.y+":"+m.w,[]);groups.get(m.y+":"+m.w).push(...sides(m))}
   for(const g of groups.values())for(const x of g){if(!data.has(x.n))data.set(x.n,{n:x.n,g:0,w:0,luck:0,mvp:0,close:0,clutch:0,rel:[],ws:0,ls:0,win:0,loss:0,last:null});const z=data.get(x.n),mu=avg(g.map(q=>q.pf)),other=g.filter(q=>q.id!==x.id);z.g++;z.w+=x.w;z.luck+=x.w-avg(other.map(q=>x.pf>q.pf?1:x.pf===q.pf?.5:0));z.mvp+=x.pf===Math.max(...g.map(q=>q.pf));z.rel.push(mu?x.pf/mu-1:0);if(Math.abs(x.pf-x.pa)<300&&x.w!==.5){z.close++;z.clutch+=x.w}if(!z.last||z.last.y!==x.y||z.last.week+1!==x.week)z.win=z.loss=0;z.win=x.w===1?z.win+1:0;z.loss=x.w===0?z.loss+1:0;z.ws=Math.max(z.ws,z.win);z.ls=Math.max(z.ls,z.loss);z.last=x}
   const q=[...data.values()].filter(x=>x.g>=(y?5:50)).map(x=>({...x,sd:Math.sqrt(avg(x.rel.map(v=>(v-avg(x.rel))**2))),fraud:x.w/x.g-(x.w-x.luck)/x.g,cl:x.close?x.clutch/x.close:0})),best=(arr,k,dir=-1)=>arr.slice().sort((a,b)=>dir*(a[k]-b[k]))[0], cards=[];
   function add(label,x,k,format,desc){if(x)cards.push(record(label,format(x[k]),x.n,desc))}
   const goat=a.slice().sort((a,b)=>b.career-a.career||b.titles-a.titles||b.legacy-a.legacy||a.n.localeCompare(b.n))[0];if(!y)add("The GOAT",goat,"career",v=>f(v,2),"Palmarés, trayectoria y calidad");else{const c=ss.find(x=>x.y===y&&x.complete&&x.rank===1);if(c)cards.push(record("Champion","♛",c.n,"Campeón de "+y))}
+  const seasons=regularSeasonAwards(ss);
+  const edition=y?seasons.find(row=>row.year===y):seasons[0];
+  const criteria="Porcentaje de victorias en fase regular. Cada empate vale media victoria. Desempate por puntos a favor (PF). Si también coinciden, se comparte el premio.";
+  if(edition){
+   for(const [label,group] of [["Regular Season MVP",edition.best],["Regular Season LVP",edition.worst]]){
+    cards.push(record(label,regularRecord(group[0]),group.map(t=>t.n).join(" / "),
+     edition.label+" · "+(group===edition.best?"Mejor récord":"Peor récord")+" · "+p(group[0].pf)+" PF"));
+   }
+  }
+  const awardCell=group=>group.map(t=>ml(t.n)+" · "+regularRecord(t)+" · "+p(t.pf)+" PF").join("<br>");
+  const archive=y?"":'<section class="panel">'+head("Premios de temporada regular","Mejor y peor récord por año")+
+   table(["Temporada","Regular Season MVP","Regular Season LVP"],seasons.map(row=>[esc(row.label),awardCell(row.best),awardCell(row.worst)]))+'</section>';
   add("Lucky Bastard",best(q,"luck"),"luck",v=>f(v),"Victorias sobre expectativa");add("The Unluckiest",best(q,"luck",1),"luck",v=>f(v),"Victorias bajo expectativa");add("Ice in His Veins",best(q.filter(x=>x.close>=(y?2:5)),"cl"),"cl",pct,"Margen <3 puntos");add("The Hot Hand",best(q,"ws"),"ws",String,"Racha de victorias");add("Walking Dead",best(q,"ls"),"ls",String,"Racha de derrotas");add("The Wall",best(q,"mvp"),"mvp",String,"MVP semanales");add("Mr. Consistency",best(q,"sd",1),"sd",pct,"Desviación relativa");add("The Fraud",best(q,"fraud"),"fraud",pct,"Win rate sobre expectativa");
   if(!y){add("The Undertaker",best(a,"elims"),"elims",String,"Victorias eliminatorias de campeonato");add("Giant Killer",best(a,"upsets"),"upsets",String,"Victorias con expectativa ELO <35%");add("The Choker",best(a.filter(x=>x.play.length>=3&&x.playDiff<0),"playDiff",1),"playDiff",v=>f(v*100,1)+" pp","Caída de win rate en playoffs")}
-  return title("JABA Awards","Premios automáticos y criterios transparentes")+`<div class="filters">${select("adv-award",[["all","Histórico"],...[...new Set(ss.map(x=>x.y))].map(y=>[y,y])],awardYear,"Temporada")}</div><div class="recgrid">${cards.join("")}</div>${note()}`;
+  return title("JABA Awards","Premios automáticos y criterios transparentes")+`<div class="filters">${select("adv-award",[["all","Histórico"],...[...new Set(ss.map(x=>x.y))].map(y=>[y,y])],awardYear,"Temporada")}</div><div class="recgrid">${cards.join("")}</div>${archive}<div class="note">MVP y LVP · ${esc(criteria)}</div>${note()}`;
  }
  function weekly(){
   const y=2026,w=Math.min(powerWeek,live),mm=M.filter(x=>x.y===y&&x.w===w),reg=mm.flatMap(sides),wins=reg.filter(x=>x.w===1),top=reg.slice().sort((a,b)=>b.pf-a.pf)[0],blow=wins.slice().sort((a,b)=>(b.pf-b.pa)-(a.pf-a.pa))[0],close=wins.slice().sort((a,b)=>(a.pf-a.pa)-(b.pf-b.pa))[0],historical=currentM().filter(x=>x.y<y&&x.w===w).flatMap(sides).sort((a,b)=>b.pf-a.pf);
