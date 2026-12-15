@@ -7,6 +7,48 @@ function parseScore(value) {
     : null;
 }
 
+// Compatibility for deployments that only accept the HTML import format.
+const yahooTeams = new Map([
+  ["la mike alstott", 1],
+  ["0 al te", 2],
+  ["delfincitos", 3],
+  ["felipe's first-rate team", 4],
+  ["fenicios s.a", 5],
+  ["glory warpigs (col)", 6],
+  ["green badgers", 7],
+  ["hasbu nation", 8],
+  ["venezuelan democracy", 9],
+  ["ex ol's syndicate", 10],
+  ["geriatricos", 12],
+  ["uai urquizers", 13],
+  ["j19", 14],
+  ["los yaguaretés", 16],
+]);
+
+function manualHtml(rows, week) {
+  const league = '/f1/960962';
+  function side(name, score) {
+    const key = name.normalize('NFKC').trim().replace(/\s+/g, ' ').replace(/’/g, "'").toLowerCase();
+    const id = yahooTeams.get(key);
+    if (!id) throw new Error('Equipo sin identificar: ' + name);
+    const label = name.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    return {
+      id,
+      html: `<div class="Grid-u-6-13"><a class="F-link" href="${league}/${id}">${label}</a>
+             <div class="Fz-lg">${parseScore(score).toFixed(2)}</div></div>`
+    };
+  }
+  const games = rows.map(row => {
+    const a = side(row.team_a, row.score_a);
+    const b = side(row.team_b, row.score_b);
+    return `<li class="Listitem" data-target="${league}/matchup?week=${week}&amp;mid1=${a.id}&amp;mid2=${b.id}">${a.html}${b.html}</li>`;
+  });
+  return `<html><head><title>JABA LEAGUE | Carga manual</title>
+    <link rel="canonical" href="https://football.fantasysports.yahoo.com${league}?matchup_week=${week}&amp;module=matchups">
+    </head><body><section>Week ${week} Matchups<span>Final results</span>
+    <ul>${games.join('')}</ul></section></body></html>`;
+}
+
 export default function YahooImport({ api, week, adminKey, matchups, onApplied }) {
   const [manual, setManual] = useState(false);
   const [scores, setScores] = useState({});
@@ -30,8 +72,8 @@ export default function YahooImport({ api, week, adminKey, matchups, onApplied }
     resetPreview();
   }
 
-  function manualBody() {
-    return JSON.stringify(matchups.map(({ id, team_a, team_b }) => {
+  function manualRows() {
+    return matchups.map(({ id, team_a, team_b }) => {
       const { a = '', b = '' } = scores[id] || {};
       const left = parseScore(a);
       const right = parseScore(b);
@@ -42,7 +84,7 @@ export default function YahooImport({ api, week, adminKey, matchups, onApplied }
         throw new Error('Empate entre ' + team_a + ' y ' + team_b + '. Pick’em requiere un ganador.');
       }
       return { team_a, team_b, score_a: a, score_b: b };
-    }));
+    });
   }
 
   async function run(confirm = false) {
@@ -53,15 +95,32 @@ export default function YahooImport({ api, week, adminKey, matchups, onApplied }
       if (!manual && (!file || file.size > 5 * 1024 * 1024)) {
         throw new Error('Selecciona un HTML de hasta 5 MiB.');
       }
-      const headers = {
-        'Content-Type': manual ? 'application/json' : 'text/html; charset=utf-8',
-        'X-Admin-Key': adminKey
-      };
+      const headers = { 'X-Admin-Key': adminKey };
       if (confirm) headers['X-Import-Digest'] = preview.digest;
       const path = '/admin/weeks/' + week + '/yahoo/' + (confirm ? 'confirm' : 'preview');
-      const data = await api(path, {
-        method: 'POST', headers, body: manual ? manualBody() : await file.text()
+      const send = (body, type) => api(path, {
+        method: 'POST', headers: { ...headers, 'Content-Type': type }, body
       });
+      const htmlType = 'text/html; charset=utf-8';
+      let data;
+      if (!manual) {
+        data = await send(await file.text(), htmlType);
+      } else {
+        const rows = manualRows();
+        let legacy = confirm && preview.legacy;
+        if (!legacy) {
+          try {
+            data = await send(JSON.stringify(rows), 'application/json');
+          } catch (error) {
+            if (error.message !== 'No se encuentra la URL canónica de Yahoo.') throw error;
+            legacy = true;
+          }
+        }
+        if (legacy) {
+          data = await send(manualHtml(rows, week), htmlType);
+          data.legacy = true;
+        }
+      }
       setPreview(data);
       if (confirm) {
         setNotice(data.already_imported ? 'Esta fecha ya estaba importada.' : 'Fecha publicada. Liquidación y JABA Vault actualizados.');
