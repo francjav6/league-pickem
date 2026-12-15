@@ -137,7 +137,12 @@ function advancedModule(ctx, fallback) {
   const rate=t=>(t.w+t.t/2)/t.g;
   const ranked=teams.slice().sort((a,b)=>rate(b)-rate(a)||b.pf-a.pf);
   const winners=target=>ranked.filter(t=>rate(t)===rate(target)&&t.pf===target.pf);
-  return {best:winners(ranked[0]),worst:winners(ranked[ranked.length-1])};
+  const averages=teams.map(t=>t.pf/t.g);
+  const atAverage=value=>teams.filter(t=>t.pf/t.g===value);
+  return {
+   best:winners(ranked[0]),worst:winners(ranked[ranked.length-1]),
+   highest:atAverage(Math.max(...averages)),lowest:atAverage(Math.min(...averages))
+  };
  }
  function regularSeasonAwards(standings){
   const seasons=[];
@@ -145,7 +150,7 @@ function advancedModule(ctx, fallback) {
    const teams=standings.filter(t=>t.y===year&&t.g>0);
    if(teams.length<2)continue;
    const provisional=teams.some(t=>!t.complete&&(year!==2026||t.g<14));
-   seasons.push({year,provisional,label:String(year)+(provisional?" · Provisional":""),...regularExtremes(teams)});
+   seasons.push({year,teams,provisional,label:String(year)+(provisional?" · Provisional":""),...regularExtremes(teams)});
   }
   return seasons;
  }
@@ -160,7 +165,7 @@ function advancedModule(ctx, fallback) {
   function add(label,x,k,format,desc){if(x)cards.push(record(label,format(x[k]),x.n,desc))}
   const goat=a.slice().sort((a,b)=>b.career-a.career||b.titles-a.titles||b.legacy-a.legacy||a.n.localeCompare(b.n))[0];if(!y)add("The GOAT",goat,"career",v=>f(v,2),"Palmarés, trayectoria y calidad");else{const c=ss.find(x=>x.y===y&&x.complete&&x.rank===1);if(c)cards.push(record("Champion","♛",c.n,"Campeón de "+y))}
   const seasons=regularSeasonAwards(ss);
-  const finalists=seasons.filter(row=>!row.provisional).flatMap(row=>[...row.best,...row.worst]);
+  const finalists=seasons.filter(row=>!row.provisional).flatMap(row=>row.teams);
   const edition=y?seasons.find(row=>row.year===y):finalists.length?regularExtremes(finalists):null;
   const criteria="Porcentaje de victorias en fase regular. Cada empate vale media victoria. Desempate por puntos a favor (PF). Si también coinciden, se comparte el premio.";
   if(edition){
@@ -170,10 +175,16 @@ function advancedModule(ctx, fallback) {
     const detail=y?edition.label+" · "+description:description+" histórico";
     cards.push(record(label,regularRecord(group[0]),names,detail+" · "+p(group[0].pf)+" PF"));
    }
+   for(const [label,group] of [["Mejor promedio de puntos",edition.highest],["Peor promedio de puntos",edition.lowest]]){
+    const names=group.map(t=>y?t.n:t.n+" · "+t.y).join(" / ");
+    const detail=(y?edition.label+" · ":"")+"Temporada regular · PF por partido";
+    cards.push(record(label,p(group[0].pf/group[0].g),names,detail));
+   }
   }
+  const averageCell=group=>group.map(t=>ml(t.n)+" · "+p(t.pf/t.g)).join("<br>");
   const awardCell=group=>group.map(t=>ml(t.n)+" · "+regularRecord(t)+" · "+p(t.pf)+" PF").join("<br>");
-  const archive=y?"":'<section class="panel">'+head("Premios de temporada regular","Mejor y peor récord por año")+
-   table(["Temporada","Regular Season MVP","Regular Season LVP"],seasons.map(row=>[esc(row.label),awardCell(row.best),awardCell(row.worst)]))+'</section>';
+  const archive=y?"":'<section class="panel">'+head("Premios de temporada regular","Récords y puntos a favor por partido")+
+   table(["Temporada","Regular Season MVP","Regular Season LVP","Mejor promedio","Peor promedio"],seasons.map(row=>[esc(row.label),awardCell(row.best),awardCell(row.worst),averageCell(row.highest),averageCell(row.lowest)]))+'</section>';
   add("Lucky Bastard",best(q,"luck"),"luck",v=>f(v),"Victorias sobre expectativa");add("The Unluckiest",best(q,"luck",1),"luck",v=>f(v),"Victorias bajo expectativa");add("Ice in His Veins",best(q.filter(x=>x.close>=(y?2:5)),"cl"),"cl",pct,"Margen <3 puntos");add("The Hot Hand",best(q,"ws"),"ws",String,"Racha de victorias");add("Walking Dead",best(q,"ls"),"ls",String,"Racha de derrotas");add("The Wall",best(q,"mvp"),"mvp",String,"MVP semanales");add("Mr. Consistency",best(q,"sd",1),"sd",pct,"Desviación relativa");add("The Fraud",best(q,"fraud"),"fraud",pct,"Win rate sobre expectativa");
   if(!y){add("The Undertaker",best(a,"elims"),"elims",String,"Victorias eliminatorias de campeonato");add("Giant Killer",best(a,"upsets"),"upsets",String,"Victorias con expectativa ELO <35%");add("The Choker",best(a.filter(x=>x.play.length>=3&&x.playDiff<0),"playDiff",1),"playDiff",v=>f(v*100,1)+" pp","Caída de win rate en playoffs")}
   return title("JABA Awards","Premios automáticos y criterios transparentes")+`<div class="filters">${select("adv-award",[["all","Histórico"],...[...new Set(ss.map(x=>x.y))].map(y=>[y,y])],awardYear,"Temporada")}</div><div class="recgrid">${cards.join("")}</div>${archive}<div class="note">MVP y LVP · ${esc(criteria)}</div>${note()}`;
