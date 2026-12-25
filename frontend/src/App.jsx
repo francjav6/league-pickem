@@ -189,7 +189,165 @@ function Scoreboard({ data }) {
   );
 }
 
+const playoffRounds = { 15: "Cuartos", 16: "Semifinales", 17: "Final" };
+
+function playoffPairs({ standings, games }, week) {
+  const seeds = [...standings].sort((a,b) => a.rank - b.rank);
+  if (seeds.length !== 14 || seeds.some(t => t.g !== 14))
+    throw new Error("Completa la temporada regular hasta la semana 14 para habilitar los playoffs.");
+  if (new Set(seeds.map(t => [2*t.w+t.t, t.pf].join("/"))).size !== seeds.length)
+    throw new Error("Hay un empate en récord y puntos. Verifica las posiciones oficiales.");
+  function winner(round, pair) {
+    const ids = pair.map(t => t.id);
+    const game = games.find(g => g.w === round && ids.includes(g.ia) && ids.includes(g.ib));
+    if (!game || ![1,2].includes(game.win))
+      throw new Error("Primero guarda los resultados de " + playoffRounds[round] + ".");
+    return pair.find(t => t.id === (game.win === 1 ? game.ia : game.ib));
+  }
+  const quarters = [[seeds[3],seeds[4]], [seeds[2],seeds[5]]];
+  if (week === 15) return quarters;
+  const semis = quarters.map((pair,i) => [seeds[i], winner(15, pair)]);
+  return week === 16 ? semis : [semis.map(pair => winner(16, pair))];
+}
+
+function playoffScore(value) {
+  const s = (value || "").trim().replace(",", ".");
+  if (!/^-?\d{1,4}(?:\.\d{1,2})?$/.test(s) || Math.abs(Number(s)) > 1000)
+    throw new Error("Completa todos los puntajes con un máximo de dos decimales (entre −1000 y 1000).");
+  return Math.round(Number(s) * 100);
+}
+
+// Use the same HTML transport as regular manual scores for the existing championship API.
+function playoffBody(week, pairs, scores) {
+  const league = "/f1/960962";
+  function side({id, team}) {
+    const label = team.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const points = (playoffScore(scores[id]) / 100).toFixed(2);
+    return `<div class="Grid-u-6-13"><a class="F-link" href="${league}/${id}">${label}</a><div class="Fz-lg">${points}</div></div>`;
+  }
+  const rows = pairs.map(([a,b]) =>
+    `<li class="Listitem" data-target="${league}/matchup?week=${week}&amp;mid1=${a.id}&amp;mid2=${b.id}">${side(a)}${side(b)}</li>`
+  ).join("");
+  return `<html><head><title>JABA LEAGUE | Playoffs · Carga manual</title>
+    <link rel="canonical" href="https://football.fantasysports.yahoo.com${league}?module=matchups&amp;matchup_week=${week}"></head>
+    <body><section>Week ${week} Matchups<span>Final results</span><p>Championship Bracket</p><ul>${rows}</ul></section></body></html>`;
+}
+
+function PlayoffResults({ adminKey, setAdminKey }) {
+  const [data, setData] = useState(null);
+  const [week, setWeek] = useState(15);
+  const [scores, setScores] = useState({});
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    setPreview(null);
+    try {
+      const current = await api("/history/championship");
+      setData(current);
+      setWeek([15,16,17].find(w => !current.games.some(g => g.w === w)) || 17);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { refresh(); }, []);
+
+  const saved = data?.games.filter(g => g.w === week) || [];
+  let pairs = [], blocked = "";
+  if (data && !saved.length) {
+    try { pairs = playoffPairs(data, week); }
+    catch (e) { blocked = e.message; }
+  }
+
+  async function submit(confirming) {
+    if (busy || !adminKey || !pairs.length || (confirming && !preview)) return;
+    if (confirming && !window.confirm(`¿Guardar los resultados definitivos de ${playoffRounds[week]}?`)) return;
+    setError("");
+    setBusy(true);
+    try {
+      const body = playoffBody(week, pairs, scores[week] || {});
+      const headers = { "X-Admin-Key": adminKey, "Content-Type": "text/html" };
+      if (confirming) headers["X-Import-Digest"] = preview.digest;
+      const response = await api(`/admin/championship/${week}/${confirming ? "confirm" : "preview"}`, {
+        method: "POST", headers, body
+      });
+      if (response.week !== week || response.games?.length !== pairs.length ||
+          !pairs.every(([a,b],i) => {
+            const g = response.games[i];
+            return g.ia === a.id && g.ib === b.id && [1,2].includes(g.win) &&
+              g.sa === playoffScore(scores[week][a.id]) && g.sb === playoffScore(scores[week][b.id]);
+          })) throw new Error("La respuesta no coincide con los cruces. Actualiza el cuadro.");
+      if (response.already_imported || (confirming && response.saved)) {
+        setData({ ...data, games: [...data.games, ...response.games] });
+        setPreview(null);
+      } else if (!confirming && response.digest) {
+        setPreview(response);
+      } else throw new Error("No se pudo verificar la ronda. Actualiza el cuadro.");
+    } catch (e) { setError(e.message); setPreview(null); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="panel">
+      <span className="eyebrow">JABA 2026 · Carga manual</span>
+      <h2>Resultados de playoffs</h2>
+      <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+        {[15,16,17].map(w => (
+          <button key={w} disabled={busy} aria-pressed={week === w} className={week === w ? "primary" : ""}
+            onClick={() => { setWeek(w); setPreview(null); setError(""); }}>
+            {playoffRounds[w]} · S{w}{data?.games.some(g => g.w === w) ? " ✓" : ""}
+          </button>
+        ))}
+      </div>
+      <div className="admin-key-row">
+        <input type="password" placeholder="ADMIN_KEY" aria-label="Clave de administrador" value={adminKey}
+          disabled={busy} onChange={e => { setAdminKey(e.target.value); setPreview(null); setError(""); }} />
+        <button disabled={busy} onClick={refresh}>Actualizar cuadro</button>
+      </div>
+      {blocked && <p className="muted">{blocked}</p>}
+      {pairs.map((pair,i) => (
+        <div key={week+"-"+i} style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:14,margin:"20px 0"}}>
+          {pair.map(t => (
+            <label key={t.id}>
+              <strong>#{t.rank} {t.n}</strong>
+              <div className="muted small-text">{t.team}</div>
+              <input inputMode="decimal" placeholder="0,00" disabled={busy} value={scores[week]?.[t.id] ?? ""}
+                onChange={e => {
+                  setScores({...scores, [week]: {...scores[week], [t.id]: e.target.value}});
+                  setPreview(null);
+                  setError("");
+                }} />
+            </label>
+          ))}
+        </div>
+      ))}
+      {error && <div role="alert" className="error">{error}</div>}
+      {busy && <p role="status">Procesando…</p>}
+      {(saved.length > 0 || preview) && (
+        <div className="success" role="status">
+          <strong>{saved.length ? "Ronda guardada" : "Vista previa · Pendiente de confirmación"}</strong>
+          {(saved.length ? saved : preview.games).map(g => (
+            <p key={g.ia}>{g.ta} {(g.sa/100).toFixed(2)} – {(g.sb/100).toFixed(2)} {g.tb}
+              <br />Ganador · <strong>{g.win === 1 ? g.ta : g.tb}</strong></p>
+          ))}
+        </div>
+      )}
+      {pairs.length > 0 && <>
+        <p className="muted">{!adminKey ? "Introduce la clave de administrador." : preview
+          ? "Comprueba los ganadores. Una vez guardada, la ronda no se puede sobrescribir."
+          : "Introduce solo los resultados definitivos del cuadro de campeonato."}</p>
+        <button className="primary" disabled={busy || !adminKey} onClick={() => submit(Boolean(preview))}>
+          {preview ? "Confirmar y guardar " : "Previsualizar "}{playoffRounds[week].toLowerCase()}
+        </button>
+      </>}
+    </section>
+  );
+}
+
 function AdminView({ onBack, initialWeek = 1 }) {
+  const [playoffs, setPlayoffs] = useState(false);
   const [adminKey, setAdminKey] = useState(
     sessionStorage.getItem("pickem_admin_key") || ""
   );
@@ -269,6 +427,11 @@ function AdminView({ onBack, initialWeek = 1 }) {
         <button onClick={onBack}>Volver</button>
       </div>
 
+      <div className="admin-week-row">
+        <button className={!playoffs ? "primary" : ""} onClick={() => setPlayoffs(false)}>Temporada regular</button>
+        <button className={playoffs ? "primary" : ""} onClick={() => setPlayoffs(true)}>Playoffs</button>
+      </div>
+      {playoffs ? <PlayoffResults adminKey={adminKey} setAdminKey={setAdminKey} /> : <>
       <section className="panel">
         <div className="admin-week-row">
           <button
@@ -404,6 +567,7 @@ function AdminView({ onBack, initialWeek = 1 }) {
           </div>
         </section>
       )}
+      </>}
     </main>
   );
 }
