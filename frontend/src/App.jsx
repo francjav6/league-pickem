@@ -191,7 +191,7 @@ function Scoreboard({ data }) {
 
 const playoffRounds = { 15: "Cuartos", 16: "Semifinales", 17: "Final" };
 
-function playoffPairs({ standings, games }, week, consolation = false) {
+function playoffPairs({ standings, games }, week, consolation = false, placement = false) {
   const seeds = [...standings].sort((a,b) => a.rank - b.rank);
   if (seeds.length !== 14 || seeds.some(t => t.g !== 14))
     throw new Error("Completa la temporada regular hasta la semana 14 para habilitar los playoffs.");
@@ -206,6 +206,7 @@ function playoffPairs({ standings, games }, week, consolation = false) {
     return pair.find(t => t.id === (game.win === (loser ? 2 : 1) ? game.ia : game.ib));
   }
   const quarters = [[seeds[3],seeds[4]], [seeds[2],seeds[5]]];
+  if (placement) return [quarters.map(pair => winner(15, pair, true))];
   if (week === 15) return quarters;
   const semis = quarters.map((pair,i) => [seeds[i], winner(15, pair)]);
   const pairs = week === 16 ? semis : [semis.map(pair => winner(16, pair))];
@@ -237,13 +238,14 @@ function playoffBody(week, pairs, scores) {
 }
 
 function PlayoffResults(props) {
-  const [consolation, setConsolation] = useState(false);
+  const [bracket, selectBracket] = useState("championship");
   return <>
-    <div className="admin-week-row">
-      <button aria-pressed={!consolation} className={!consolation ? "primary" : ""} onClick={() => setConsolation(false)}>Campeonato</button>
-      <button aria-pressed={consolation} className={consolation ? "primary" : ""} onClick={() => setConsolation(true)}>Consolación</button>
+    <div className="admin-week-row" style={{flexWrap:"wrap"}}>
+      {[["championship","Campeonato"],["placement","5.º puesto"],["consolation","Consolación"]].map(([key,title]) =>
+        <button key={key} aria-pressed={bracket===key} className={bracket===key?"primary":""} onClick={() => selectBracket(key)}>{title}</button>
+      )}
     </div>
-    <PlayoffForm key={String(consolation)} {...props} consolation={consolation} />
+    <PlayoffForm key={bracket} {...props} bracket={bracket} />
   </>;
 }
 
@@ -257,22 +259,25 @@ function draftResults(pairs, values) {
   });
 }
 
-function PlayoffForm({ adminKey, setAdminKey, consolation }) {
-  const bracket = consolation ? "consolation" : "championship";
+function PlayoffForm({ adminKey, setAdminKey, bracket }) {
+  const placement = bracket === "placement";
+  const consolation = bracket === "consolation";
+  const manual = placement || consolation;
+  const rounds = placement ? {16:"5.º puesto"} : playoffRounds;
   const [data, setData] = useState(null);
-  const [week, setWeek] = useState(15);
-  const draftKey = "jaba_2026_consolation_draft";
+  const [week, setWeek] = useState(placement ? 16 : 15);
+  const draftKey = `jaba_2026_${bracket}_draft`;
   const [scores, setScores] = useState(() => {
-    try { return consolation ? JSON.parse(sessionStorage.getItem(draftKey)) || {} : {}; }
+    try { return manual ? JSON.parse(sessionStorage.getItem(draftKey)) || {} : {}; }
     catch { return {}; }
   });
-  const draftOnly = consolation && data && !Array.isArray(data.consolation);
+  const draftOnly = manual && data && !Array.isArray(data[bracket]);
   useEffect(() => {
-    if (consolation) {
+    if (manual) {
       try { sessionStorage.setItem(draftKey, JSON.stringify(scores)); }
       catch { setError("Este navegador no permite conservar el borrador al recargar."); }
     }
-  }, [scores, consolation]);
+  }, [scores, manual, draftKey]);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -283,11 +288,12 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
     setPreview(null);
     try {
       const current = await api("/history/championship");
-      if (consolation) {
-        current.games = Array.isArray(current.consolation) ? current.consolation : [];
+      if (manual) {
+        current.titleGames = current.games;
+        current.games = Array.isArray(current[bracket]) ? current[bracket] : [];
       }
       setData(current);
-      setWeek([15,16,17].find(w => !current.games.some(g => g.w === w)) || 17);
+      setWeek(placement ? 16 : [15,16,17].find(w => !current.games.some(g => g.w === w)) || 17);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -297,7 +303,8 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
   let pairs = [], blocked = "";
   if (data && !saved.length) {
     try {
-      if (draftOnly) {
+      if (placement) pairs = playoffPairs({...data, games:data.titleGames}, 16, false, true);
+      else if (draftOnly) {
         const draft = { ...data, games: [] };
         for (let w = 15; w < week; w++) {
           const previous = playoffPairs(draft, w, true);
@@ -317,14 +324,14 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
       catch (e) { setError(e.message); }
       return;
     }
-    if (confirming && !window.confirm(`¿Guardar los resultados definitivos de ${playoffRounds[week]}?`)) return;
+    if (confirming && !window.confirm(`¿Guardar los resultados definitivos de ${rounds[week]}?`)) return;
     setError("");
     setBusy(true);
     try {
-      const body = consolation ? JSON.stringify(pairs.map(([a,b]) => ({
+      const body = manual ? JSON.stringify(pairs.map(([a,b]) => ({
         ia:a.id, ib:b.id, sa:playoffScore(scores[week]?.[a.id]), sb:playoffScore(scores[week]?.[b.id])
       }))) : playoffBody(week, pairs, scores[week] || {});
-      const headers = { "X-Admin-Key": adminKey, "Content-Type": consolation ? "application/json" : "text/html" };
+      const headers = { "X-Admin-Key": adminKey, "Content-Type": manual ? "application/json" : "text/html" };
       if (confirming) headers["X-Import-Digest"] = preview.digest;
       const response = await api(`/admin/${bracket}/${week}/${confirming ? "confirm" : "preview"}`, {
         method: "POST", headers, body
@@ -336,7 +343,7 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
               g.sa === playoffScore(scores[week][a.id]) && g.sb === playoffScore(scores[week][b.id]);
           })) throw new Error("La respuesta no coincide con los cruces. Actualiza el cuadro.");
       if (response.already_imported || (confirming && response.saved)) {
-        if (consolation) setScores(prev => ({ ...prev, [week]: {} }));
+        if (manual) setScores(prev => ({ ...prev, [week]: {} }));
         try { localStorage.setItem("jaba_playoff_update",String(Date.now())); } catch { /* Vault also polls. */ }
         setData({ ...data, games: [...data.games, ...response.games] });
         setPreview(null);
@@ -350,13 +357,13 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
   return (
     <section className="panel">
       <span className="eyebrow">JABA 2026 · Carga manual</span>
-      <h2>{consolation ? "Consolación · 7.º al 12.º" : "Campeonato · Playoffs"}</h2>
+      <h2>{placement ? "Partido por el 5.º puesto · S16" : consolation ? "Consolación · 7.º al 12.º" : "Campeonato · Playoffs"}</h2>
       <p><a style={{color:"inherit"}} href="/vault.html#playoff" onClick={() => sessionStorage.setItem("jaba_vault_api", API)}>Ver Playoff Picture →</a></p>
       <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
-        {[15,16,17].map(w => (
+        {(placement ? [16] : [15,16,17]).map(w => (
           <button key={w} disabled={busy} aria-pressed={week === w} className={week === w ? "primary" : ""}
             onClick={() => { setWeek(w); setPreview(null); setError(""); }}>
-            {playoffRounds[w]} · S{w}{data?.games.some(g => g.w === w) ? " ✓" : ""}
+            {rounds[w]} · S{w}{data?.games.some(g => g.w === w) ? " ✓" : ""}
           </button>
         ))}
       </div>
@@ -365,7 +372,7 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
           disabled={busy} onChange={e => { setAdminKey(e.target.value); setPreview(null); setError(""); }} />
         <button disabled={busy} onClick={refresh}>Actualizar cuadro</button>
       </div>
-      {draftOnly && <p role="status" className="muted"><strong>Borrador local · Sin publicar.</strong> El servidor todavía no admite la consolación. Los puntajes se conservan en esta pestaña. Cuando se habilite, pulsa Actualizar cuadro y confirma cada ronda en orden.</p>}
+      {draftOnly && <p role="status" className="muted"><strong>Borrador local · Sin publicar.</strong> El servidor todavía no admite este partido. Los puntajes se conservan en esta pestaña. Cuando se habilite, pulsa Actualizar cuadro y confirma cada ronda en orden.</p>}
       {blocked && <p className="muted">{blocked}</p>}
       {pairs.map((pair,i) => (
         <div key={week+"-"+i} style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:14,margin:"20px 0"}}>
@@ -398,11 +405,11 @@ function PlayoffForm({ adminKey, setAdminKey, consolation }) {
         </div>
       )}
       {pairs.length > 0 && <>
-        <p className="muted">{draftOnly ? "Los ganadores provisionales determinan los cruces de la siguiente ronda." : !adminKey ? "Introduce la clave de administrador." : preview
+        <p className="muted">{placement ? "Los perdedores de cuartos juegan por el 5.º y el 6.º puesto. El resultado se carga por separado de las semifinales." : draftOnly ? "Los ganadores provisionales determinan los cruces de la siguiente ronda." : !adminKey ? "Introduce la clave de administrador." : preview
           ? "Comprueba los ganadores. Una vez guardada, la ronda no se puede sobrescribir."
           : "Introduce los resultados definitivos de todos los cruces de esta ronda."}</p>
         <button className="primary" disabled={busy || (!draftOnly && !adminKey)} onClick={() => submit(Boolean(preview))}>
-          {draftOnly ? "Previsualizar borrador · " : preview ? "Confirmar y guardar " : "Previsualizar "}{playoffRounds[week].toLowerCase()}
+          {draftOnly ? "Previsualizar borrador · " : preview ? "Confirmar y guardar " : "Previsualizar "}{rounds[week].toLowerCase()}
         </button>
       </>}
     </section>
