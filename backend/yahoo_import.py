@@ -95,32 +95,32 @@ def merge_vault(imports):
     return d
 
 
-def championship_pairs(d, saved, week):
+def championship_pairs(d, saved, week, consolation=False):
     s=[x for x in d['standings'] if x['y']==SEASON]
     if len(s)!=14 or any(x['g']!=14 for x in s):
         raise ImportProblem('Importa primero la temporada regular completa (W14).')
     s.sort(key=lambda x:x['rank'])
     if len({(2*x['w']+x['t'],x['pf']) for x in s})!=len(s):
         raise ImportProblem('Hay un empate exacto en récord y PF. Verifica los seeds oficiales antes de importar.')
-    ids=[x['id'] for x in s]
+    ids=[x['id'] for x in s][6:12] if consolation else [x['id'] for x in s[:6]]
     pairs15=[(ids[3],ids[4]),(ids[2],ids[5])]
-    def winner(w,pair):
+    def winner(w,pair,loser=False):
         g=next((x for x in saved if x['w']==w and {x['ia'],x['ib']}==set(pair)),None)
         if not g: raise ImportProblem('Importa primero la ronda anterior.')
-        return g['ia'] if g['win']==1 else g['ib']
+        return g['ia'] if g['win']==(2 if loser else 1) else g['ib']
     if week==15: return pairs15
     pairs16=[(ids[0],winner(15,pairs15[0])),(ids[1],winner(15,pairs15[1]))]
-    if week==16: return pairs16
-    if week==17: return [(winner(16,pairs16[0]),winner(16,pairs16[1]))]
+    if week==16: return pairs16 + ([tuple(winner(15,p,True) for p in pairs15)] if consolation else [])
+    if week==17: return [tuple(winner(16,p) for p in pairs16)] + ([tuple(winner(16,p,True) for p in pairs16)] if consolation else [])
     raise ImportProblem('Solo W15–17.')
 
-def championship_games(d,saved,week,raw):
-    pairs=championship_pairs(d,saved,week)
+def championship_games(d,saved,week,raw,consolation=False):
+    pairs=championship_pairs(d,saved,week,consolation)
     if not isinstance(raw,list) or len(raw)!=len(pairs):
-        raise ImportProblem('Número de cruces de campeonato incorrecto.')
+        raise ImportProblem('Número de cruces de la ronda incorrecto.')
     games=[]
     for pair, r in zip(pairs,raw):
-        if not isinstance(r,dict) or {r.get('ia'),r.get('ib')}!=set(pair):
+        if not isinstance(r,dict) or any(type(r.get(k)) is not int for k in ('ia','ib')) or {r['ia'],r['ib']}!=set(pair):
             raise ImportProblem('Los IDs no coinciden con el cuadro previsto. Revisa Yahoo.')
         ia,ib=r['ia'],r['ib']
         sa,sb=r.get('sa'),r.get('sb')
@@ -132,7 +132,7 @@ def championship_games(d,saved,week,raw):
             if not win: raise ImportProblem('Empate sin resolución por récord cara a cara. Revisión manual.')
         else: win=1 if sa>sb else 2
         a,b=TEAMS[ia],TEAMS[ib]
-        games.append(dict(y=SEASON,l=LEAGUE,w=week,ia=ia,ib=ib,ta=a['team'],tb=b['team'],a=a['n'],b=b['n'],sa=sa,sb=sb,win=win,p='playoff:'+{15:'Quarterfinal',16:'Semifinal',17:'Final'}[week]))
+        games.append(dict(y=SEASON,l=LEAGUE,w=week,ia=ia,ib=ib,ta=a['team'],tb=b['team'],a=a['n'],b=b['n'],sa=sa,sb=sb,win=win,p='consolation' if consolation else 'playoff:'+{15:'Quarterfinal',16:'Semifinal',17:'Final'}[week]))
     return games
 
 def parse_championship_html(raw,week,pairs):
@@ -255,8 +255,22 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
         payload=Column(Text,nullable=False)
         __table_args__=(UniqueConstraint('season','league_id','week',name='uq_jaba_championship_week'),)
     ChampionshipImport.__table__.create(engine,checkfirst=True)
+    class ConsolationImport(Base):
+        __tablename__='jaba_consolation_imports'
+        id=Column(Integer,primary_key=True)
+        season=Column(Integer,nullable=False)
+        league_id=Column(Integer,nullable=False)
+        week=Column(Integer,nullable=False)
+        sha256=Column(String(64),nullable=False)
+        payload=Column(Text,nullable=False)
+        __table_args__=(UniqueConstraint('season','league_id','week',name='uq_jaba_consolation_week'),)
+    ConsolationImport.__table__.create(engine,checkfirst=True)
     def regular(db):
         return merge_vault(db.query(YahooWeekImport).filter_by(season=SEASON,league_id=LEAGUE).all())
+    def consolation_rows(db):
+        return db.query(ConsolationImport).filter_by(season=SEASON,league_id=LEAGUE).order_by(ConsolationImport.week).all()
+    def consolation_games(db):
+        return [g for r in consolation_rows(db) for g in json.loads(r.payload)]
     def post_rows(db):
         return db.query(ChampionshipImport).filter_by(season=SEASON,league_id=LEAGUE).order_by(ChampionshipImport.week).all()
     def post_games(db):
@@ -272,7 +286,7 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
     @app.get('/history/championship',dependencies=[Depends(get_current_user)])
     def championship(db=Depends(get_db)):
         d=regular(db)
-        return {'standings':[x for x in d['standings'] if x['y']==SEASON],'games':post_games(db)}
+        return {'standings':[x for x in d['standings'] if x['y']==SEASON],'games':post_games(db),'consolation':consolation_games(db)}
     @app.post('/admin/championship/{week}/preview',dependencies=[Depends(require_admin),Depends(get_current_user)])
     async def preview_championship(week:int,request:Request,db=Depends(get_db)):
         try:
@@ -286,6 +300,34 @@ def install(app,Base,engine,get_db,require_admin,get_current_user,Matchup,User,P
             if sha!=x_import_digest: raise ImportProblem('El archivo cambió; vuelve a previsualizar.')
             if not old:
                 db.add(ChampionshipImport(season=SEASON,league_id=LEAGUE,week=week,sha256=sha,payload=json.dumps(games,ensure_ascii=False)))
+                db.commit()
+            return {'saved':True,'week':week,'games':games}
+        except ImportProblem as e: db.rollback();raise HTTPException(409,str(e))
+        except IntegrityError: db.rollback();raise HTTPException(409,'Importación concurrente; vuelve a previsualizar.')
+    def consolation_preview(db,week,raw):
+        try:
+            rows=json.loads(raw)
+        except (ValueError,RecursionError):
+            raise ImportProblem('Marcadores de consolación inválidos.')
+        games=championship_games(regular(db),consolation_games(db),week,rows,True)
+        sha=digest(games)
+        old=next((r for r in consolation_rows(db) if r.week==week),None)
+        if old and old.sha256!=sha:
+            raise ImportProblem('Esta ronda de consolación ya está guardada. No se sobrescribe.')
+        return games,sha,old
+    @app.post('/admin/consolation/{week}/preview',dependencies=[Depends(require_admin),Depends(get_current_user)])
+    async def preview_consolation(week:int,request:Request,db=Depends(get_db)):
+        try:
+            games,sha,old=consolation_preview(db,week,await read(request))
+            return {'week':week,'games':games,'digest':sha,'already_imported':bool(old)}
+        except ImportProblem as e: raise HTTPException(409,str(e))
+    @app.post('/admin/consolation/{week}/confirm',dependencies=[Depends(require_admin),Depends(get_current_user)])
+    async def confirm_consolation(week:int,request:Request,x_import_digest:str=Header(...),db=Depends(get_db)):
+        try:
+            games,sha,old=consolation_preview(db,week,await read(request))
+            if sha!=x_import_digest: raise ImportProblem('Los resultados cambiaron. Vuelve a previsualizar.')
+            if not old:
+                db.add(ConsolationImport(season=SEASON,league_id=LEAGUE,week=week,sha256=sha,payload=json.dumps(games,ensure_ascii=False)))
                 db.commit()
             return {'saved':True,'week':week,'games':games}
         except ImportProblem as e: db.rollback();raise HTTPException(409,str(e))
