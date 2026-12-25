@@ -282,16 +282,23 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const [notice, setNotice] = useState("");
   async function refresh() {
-    setBusy(true);
+    setBusy("Consultando el servidor…");
+    setNotice("");
     setError("");
-    setPreview(null);
     try {
-      const current = await api("/history/championship");
+      const current = await api("/history/championship", {cache:"no-store"});
       if (manual) {
         current.titleGames = current.games;
         current.games = Array.isArray(current[bracket]) ? current[bracket] : [];
       }
+      if (data && manual && !Array.isArray(current[bracket])) {
+        setNotice("Consulta completada. El servidor aún no permite guardar esta ronda. El borrador sigue en esta pestaña.");
+        return;
+      }
+      setPreview(null);
+      if (draftOnly) setNotice("Guardado disponible. Revisa los puntajes y pulsa Previsualizar para confirmar la ronda.");
       setData(current);
       setWeek(placement ? 16 : [15,16,17].find(w => !current.games.some(g => g.w === w)) || 17);
     } catch (e) { setError(e.message); }
@@ -318,6 +325,7 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
 
   async function submit(confirming) {
     if (busy || (!draftOnly && !adminKey) || !pairs.length || (confirming && !preview)) return;
+    setNotice("");
     if (draftOnly) {
       setError("");
       try { setPreview({ games: draftResults(pairs, scores[week]) }); }
@@ -326,7 +334,7 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
     }
     if (confirming && !window.confirm(`¿Guardar los resultados definitivos de ${rounds[week]}?`)) return;
     setError("");
-    setBusy(true);
+    setBusy(confirming ? "Guardando resultados…" : "Validando marcadores…");
     try {
       const body = manual ? JSON.stringify(pairs.map(([a,b]) => ({
         ia:a.id, ib:b.id, sa:playoffScore(scores[week]?.[a.id]), sb:playoffScore(scores[week]?.[b.id])
@@ -343,9 +351,15 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
               g.sa === playoffScore(scores[week][a.id]) && g.sb === playoffScore(scores[week][b.id]);
           })) throw new Error("La respuesta no coincide con los cruces. Actualiza el cuadro.");
       if (response.already_imported || (confirming && response.saved)) {
+        setBusy("Verificando los resultados guardados…");
+        const check = await api("/history/championship", {cache:"no-store"});
+        const stored = (manual ? check[bracket] : check.games)?.filter(g => g.w === week);
+        if (stored?.length !== response.games.length || !response.games.every(g =>
+          stored.some(r => r.ia === g.ia && r.ib === g.ib && r.sa === g.sa && r.sb === g.sb && r.win === g.win)
+        )) throw new Error("No se pudo verificar el guardado. Consulta el servidor antes de volver a intentarlo.");
         if (manual) setScores(prev => ({ ...prev, [week]: {} }));
         try { localStorage.setItem("jaba_playoff_update",String(Date.now())); } catch { /* Vault also polls. */ }
-        setData({ ...data, games: [...data.games, ...response.games] });
+        setData(manual ? {...check, titleGames:check.games, games:check[bracket]} : check);
         setPreview(null);
       } else if (!confirming && response.digest) {
         setPreview(response);
@@ -362,7 +376,7 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
       <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
         {(placement ? [16] : [15,16,17]).map(w => (
           <button key={w} disabled={busy} aria-pressed={week === w} className={week === w ? "primary" : ""}
-            onClick={() => { setWeek(w); setPreview(null); setError(""); }}>
+            onClick={() => { setWeek(w); setNotice(""); setPreview(null); setError(""); }}>
             {rounds[w]} · S{w}{data?.games.some(g => g.w === w) ? " ✓" : ""}
           </button>
         ))}
@@ -370,9 +384,9 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
       <div className="admin-key-row">
         <input type="password" placeholder="ADMIN_KEY" aria-label="Clave de administrador" value={adminKey}
           disabled={busy} onChange={e => { setAdminKey(e.target.value); setPreview(null); setError(""); }} />
-        <button disabled={busy} onClick={refresh}>Actualizar cuadro</button>
+        <button disabled={busy} onClick={refresh}>Consultar servidor</button>
       </div>
-      {draftOnly && <p role="status" className="muted"><strong>Borrador local · Sin publicar.</strong> El servidor todavía no admite este partido. Los puntajes se conservan en esta pestaña. Cuando se habilite, pulsa Actualizar cuadro y confirma cada ronda en orden.</p>}
+      {draftOnly && <p role="status" className="muted"><strong>Borrador local · Sin publicar.</strong> Guardar está deshabilitado hasta que se actualice el servidor. Consultar servidor solo comprueba la disponibilidad. Conserva esta pestaña abierta.</p>}
       {blocked && <p className="muted">{blocked}</p>}
       {pairs.map((pair,i) => (
         <div key={week+"-"+i} style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:14,margin:"20px 0"}}>
@@ -394,9 +408,10 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
         </div>
       ))}
       {error && <div role="alert" className="error">{error}</div>}
-      {busy && <p role="status">Procesando…</p>}
+      {busy && <p role="status">{busy}</p>}
+      {notice && <p role="status">{notice}</p>}
       {(saved.length > 0 || preview) && (
-        <div className="success" role="status">
+        <div className={draftOnly ? "muted" : "success"} role="status">
           <strong>{saved.length ? "Ronda guardada" : draftOnly ? "Vista previa local · Sin publicar" : "Vista previa · Pendiente de confirmación"}</strong>
           {(saved.length ? saved : preview.games).map(g => (
             <p key={g.ia}>{g.ta} {(g.sa/100).toFixed(2)} – {(g.sb/100).toFixed(2)} {g.tb}
@@ -408,9 +423,9 @@ function PlayoffForm({ adminKey, setAdminKey, bracket }) {
         <p className="muted">{placement ? "Los perdedores de cuartos juegan por el 5.º y el 6.º puesto. El resultado se carga por separado de las semifinales." : draftOnly ? "Los ganadores provisionales determinan los cruces de la siguiente ronda." : !adminKey ? "Introduce la clave de administrador." : preview
           ? "Comprueba los ganadores. Una vez guardada, la ronda no se puede sobrescribir."
           : "Introduce los resultados definitivos de todos los cruces de esta ronda."}</p>
-        <button className="primary" disabled={busy || (!draftOnly && !adminKey)} onClick={() => submit(Boolean(preview))}>
+        {draftOnly && preview ? <button disabled>Guardar en la liga · No disponible</button> : <button className="primary" disabled={busy || (!draftOnly && !adminKey)} onClick={() => submit(Boolean(preview))}>
           {draftOnly ? "Previsualizar borrador · " : preview ? "Confirmar y guardar " : "Previsualizar "}{rounds[week].toLowerCase()}
-        </button>
+        </button>}
       </>}
     </section>
   );
