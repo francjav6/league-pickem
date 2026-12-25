@@ -216,7 +216,7 @@ function advancedModule(ctx, fallback) {
   try{const ss=S.filter(x=>x.y===2026),mp=new Map(ss.map(x=>[x.team.trim().toLowerCase(),x.n])),weeks=await Promise.all(Array.from({length:14},(_,i)=>i+1).map(async w=>{const r=await fetch(api.replace(/\/$/,"")+`/weeks/${w}/matchups`,{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);return (await r.json()).map(x=>({w,a:mp.get(x.team_a.trim().toLowerCase()),b:mp.get(x.team_b.trim().toLowerCase())}))}));const flat=weeks.flat();if(weeks.some(x=>x.length!==7)||flat.some(x=>!x.a||!x.b)||weeks.some(x=>new Set(x.flatMap(m=>[m.a,m.b])).size!==14))throw Error("Calendario incompleto");liveSchedule=flat;sim={};simPoints={};source="Calendario actual de Pick'em (API)";cache=null;err=""}catch(e){err="No se pudo verificar el calendario en vivo; se usa la copia del repositorio."}finally{loading=false;render()}
  }
 
- let consolationGames=[],championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
+ let localConsolation=false,consolationGames=[],championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
  const seedSort=ss=>ss.slice().sort((a,b)=>(b.w+b.t/2)-(a.w+a.t/2)||b.pf-a.pf||a.id-b.id);
  function bracketModel(ss,games,offset=0){
   const ranked=ss.slice(offset,offset+6).map((x,i)=>({...x,seed:offset+i+1})),[a,b,c,d,e,g]=ranked;
@@ -243,7 +243,7 @@ function advancedModule(ctx, fallback) {
  function championshipBracket(ss,games,provisional=false,cons=false){
   if(ss.length!==14)return "";
   const b=bracketModel(ss,games,cons?6:0);
-  const label=provisional?"Proyección provisional":b.champion?"Finalizado":games.length?"En curso":cons?"Puestos 7.º a 12.º":"Cuadro de campeonato";
+  const label=cons&&localConsolation&&games.length?"Borrador local · Sin publicar":provisional?"Proyección provisional":b.champion?"Finalizado":games.length?"En curso":cons?"Puestos 7.º a 12.º":"Cuadro de campeonato";
   function team(t,m,placeholder){
    if(!t)return '<div class="contender">'+teamCrest(null)+'<b>–</b><div>'+esc(placeholder)+'</div><strong>–</strong></div>';
    const score=m.game?p(m.game.ia===t.id?m.game.sa:m.game.sb):"—";
@@ -252,7 +252,7 @@ function advancedModule(ctx, fallback) {
   function card(m,first,second){
    return '<article class="duel">'+team(m.x,m,first)+team(m.y,m,second)+'</article>';
   }
-  const champion=b.champion?(cons?'7.º puesto · ':'Campeón 2026 · ')+esc(b.champion.n):games.length+'/'+(cons?7:5)+' cruces finalizados';
+  const champion=cons&&localConsolation&&games.length?games.length+"/7 cruces en borrador":b.champion?(cons?'7.º puesto · ':'Campeón 2026 · ')+esc(b.champion.n):games.length+'/'+(cons?7:5)+' cruces finalizados';
   const extra=cons?'<section class="panel">'+head("Partidos de clasificación","Consolación · 9.º al 12.º puesto")+
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px">'+
     '<div><h3>11.º puesto · S16</h3>'+card(b.eleventh,"Perdedor 10.º vs. 11.º","Perdedor 9.º vs. 12.º")+'</div>'+
@@ -385,9 +385,30 @@ function advancedModule(ctx, fallback) {
   const html='<section class="panel">'+head("WHO NEEDS WHAT","Últimas dos jornadas · W"+(a.lastWeek+1)+"–W14 · "+lim.toLocaleString()+" combinaciones de victorias y derrotas")+'<div class="jb-scenarios">'+cards.join("")+'</div><div class="note">Garantías conservadoras por récord, suponiendo que los partidos pendientes no terminan empatados: un empate en victorias se trata como un desempate todavía abierto. Las condiciones mostradas son ejemplos suficientes, no necesariamente todas las rutas. Las fracciones cuentan combinaciones, no probabilidades. No se incluyen empates de partidos futuros; el simulador permite introducirlos.</div></section>';
   scenarioCache={key,html};return html;
  }
+ function readConsolationDraft(standings){
+  const ranked=seedSort(standings), games=[];
+  if(ranked.length!==14||ranked.some(t=>t.g!==14)||new Set(ranked.map(t=>[2*t.w+t.t,t.pf].join("/"))).size!==14)return games;
+  let scores;
+  try{scores=JSON.parse(sessionStorage.getItem("jaba_2026_consolation_draft"))}catch{return games}
+  function points(value){
+   const s=String(value??"").trim().replace(",",".");
+   return /^-?\d{1,4}(?:\.\d{1,2})?$/.test(s)&&Math.abs(Number(s))<=1000?Math.round(Number(s)*100):null;
+  }
+  for(const keys of [["q1","q2"],["s1","s2","eleventh"],["final","ninth"]]){
+   const model=bracketModel(ranked,games,6);
+   for(const key of keys){
+    const {w,x,y}=model[key];
+    if(!x||!y)continue;
+    const sa=points(scores?.[w]?.[x.id]),sb=points(scores?.[w]?.[y.id]);
+    if(sa===null||sb===null||sa===sb)continue;
+    games.push({w,ia:x.id,ib:y.id,sa,sb,win:sa>sb?1:2});
+   }
+  }
+  return games;
+ }
  async function refreshChampionship(render){
   if(champLoad)return;champLoad=true;
-  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const cons=d.consolation||[];const changed=JSON.stringify(consolationGames)!==JSON.stringify(cons)||JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;consolationGames=cons;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
+  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const local=!Array.isArray(d.consolation),cons=local?readConsolationDraft(current):d.consolation;const changed=local!==localConsolation||JSON.stringify(consolationGames)!==JSON.stringify(cons)||JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;localConsolation=local;consolationGames=cons;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
  }
  function playoffStatus(ranked){
   const status=new Map(ranked.map((t,i)=>[t.id,i>=12?"Sin postemporada":(i<6?"Campeonato":"Consolación")+([0,1,6,7].includes(i)?" · Bye S15":" · Cuartos")]));
@@ -410,7 +431,7 @@ function advancedModule(ctx, fallback) {
  function finalPlayoffs(ss){
   const ranked=seedSort(ss),ties=new Set(ranked.map(x=>(2*x.w+x.t)+":"+x.pf)).size!==ranked.length;
   const status=playoffStatus(ranked);
-  return '<div class="filters"><button class="action" id="jb-reload">Actualizar resultados</button><span class="muted">Actualización automática cada 60 segundos.</span></div>'+(champError?'<div class="note">'+esc(champError)+'</div>':'')+(ties?'<div class="note">Hay un empate exacto de récord y PF. Verifica seeds oficiales de Yahoo; el cuadro no se confirma automáticamente.</div>':"")+championshipBracket(ranked,championshipGames,ties)+championshipBracket(ranked,consolationGames,ties,true)+ '<section class="panel">'+head("Seeds de temporada regular","W14 · clasificación por récord y PF") +table(["Seed","Manager","Equipo","Récord","PF","Estado"],ranked.map((x,i)=>[i+1,ml(x.n),'<span class="jb-table-team">'+teamCrest(x)+esc(x.team)+'</span>',x.w+"–"+x.d+(x.t?"–"+x.t:""),p(x.pf),status.get(x.id)]))+'</section><div class="note">Ambos cuadros se actualizan con los resultados confirmados. El histórico de la liga y el Pick’em se conservan sin cambios.</div>';
+  return '<div class="filters"><button class="action" id="jb-reload">Actualizar resultados</button><span class="muted">Actualización automática cada 60 segundos.</span></div>'+(champError?'<div class="note">'+esc(champError)+'</div>':'')+(ties?'<div class="note">Hay un empate exacto de récord y PF. Verifica seeds oficiales de Yahoo; el cuadro no se confirma automáticamente.</div>':"")+championshipBracket(ranked,championshipGames,ties)+(localConsolation&&consolationGames.length?'<div class="note" role="status"><strong>Consolación · Borrador local</strong> · Solo tú ves estos resultados en esta pestaña. Los cruces y puestos son provisionales hasta confirmar cada ronda en Admin.</div>':"")+championshipBracket(ranked,consolationGames,ties,true)+ '<section class="panel">'+head("Seeds de temporada regular","W14 · clasificación por récord y PF") +table(["Seed","Manager","Equipo","Récord","PF","Estado"],ranked.map((x,i)=>[i+1,ml(x.n),'<span class="jb-table-team">'+teamCrest(x)+esc(x.team)+'</span>',x.w+"–"+x.d+(x.t?"–"+x.t:""),p(x.pf),status.get(x.id)]))+'</section><div class="note">Ambos cuadros se actualizan con los resultados confirmados. El histórico de la liga y el Pick’em se conservan sin cambios.</div>';
  }
 
  function playoffs(){
