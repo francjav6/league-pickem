@@ -216,7 +216,7 @@ function advancedModule(ctx, fallback) {
   try{const ss=S.filter(x=>x.y===2026),mp=new Map(ss.map(x=>[x.team.trim().toLowerCase(),x.n])),weeks=await Promise.all(Array.from({length:14},(_,i)=>i+1).map(async w=>{const r=await fetch(api.replace(/\/$/,"")+`/weeks/${w}/matchups`,{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);return (await r.json()).map(x=>({w,a:mp.get(x.team_a.trim().toLowerCase()),b:mp.get(x.team_b.trim().toLowerCase())}))}));const flat=weeks.flat();if(weeks.some(x=>x.length!==7)||flat.some(x=>!x.a||!x.b)||weeks.some(x=>new Set(x.flatMap(m=>[m.a,m.b])).size!==14))throw Error("Calendario incompleto");liveSchedule=flat;sim={};simPoints={};source="Calendario actual de Pick'em (API)";cache=null;err=""}catch(e){err="No se pudo verificar el calendario en vivo; se usa la copia del repositorio."}finally{loading=false;render()}
  }
 
- let localConsolation=false,consolationGames=[],championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
+ let placementGames=[],localPlacement=false,localConsolation=false,consolationGames=[],championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
  const seedSort=ss=>ss.slice().sort((a,b)=>(b.w+b.t/2)-(a.w+a.t/2)||b.pf-a.pf||a.id-b.id);
  function bracketModel(ss,games,offset=0){
   const ranked=ss.slice(offset,offset+6).map((x,i)=>({...x,seed:offset+i+1})),[a,b,c,d,e,g]=ranked;
@@ -229,7 +229,7 @@ function advancedModule(ctx, fallback) {
   const s1=make("s1",16,a,q1.winner),s2=make("s2",16,b,q2.winner),final=make("final",17,s1.winner,s2.winner);
   const loser=m=>m.winner?(m.x===m.winner?m.y:m.x):null;
   const eleventh=make("eleventh",16,loser(q1),loser(q2)),ninth=make("ninth",17,loser(s1),loser(s2));
-  return {q1,q2,s1,s2,final,champion:final.winner,eleventh,ninth,loser};
+  return {q1,q2,s1,s2,final,champion:final.winner,fifth:eleventh,eleventh,ninth,loser};
  }
 
  // 2026 team ID -> Yahoo avatar URL, from the archived HTML logo inventory.
@@ -242,7 +242,7 @@ function advancedModule(ctx, fallback) {
 
  function championshipBracket(ss,games,provisional=false,cons=false){
   if(ss.length!==14)return "";
-  const b=bracketModel(ss,games,cons?6:0);
+  const b=bracketModel(ss,cons?games:games.concat(placementGames),cons?6:0);
   const label=cons&&localConsolation&&games.length?"Borrador local · Sin publicar":provisional?"Proyección provisional":b.champion?"Finalizado":games.length?"En curso":cons?"Puestos 7.º a 12.º":"Cuadro de campeonato";
   function team(t,m,placeholder){
    if(!t)return '<div class="contender">'+teamCrest(null)+'<b>–</b><div>'+esc(placeholder)+'</div><strong>–</strong></div>';
@@ -256,7 +256,10 @@ function advancedModule(ctx, fallback) {
   const extra=cons?'<section class="panel">'+head("Partidos de clasificación","Consolación · 9.º al 12.º puesto")+
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px">'+
     '<div><h3>11.º puesto · S16</h3>'+card(b.eleventh,"Perdedor 10.º vs. 11.º","Perdedor 9.º vs. 12.º")+'</div>'+
-    '<div><h3>9.º puesto · S17</h3>'+card(b.ninth,"Perdedor semifinal 1","Perdedor semifinal 2")+'</div></div></section>':"";
+    '<div><h3>9.º puesto · S17</h3>'+card(b.ninth,"Perdedor semifinal 1","Perdedor semifinal 2")+'</div></div></section>':
+    '<section class="panel">'+head("5.º puesto · S16",localPlacement&&b.fifth.game?"Borrador local · Sin publicar":"Campeonato · Perdedores de cuartos")+
+    '<div style="max-width:560px">'+card(b.fifth,"Perdedor 4.º vs. 5.º","Perdedor 3.º vs. 6.º")+'</div>'+
+    (b.fifth.winner?'<p>5.º · '+esc(b.fifth.winner.n)+' &nbsp; / &nbsp; 6.º · '+esc(b.loser(b.fifth).n)+'</p>':"")+'</section>';
   return '<section class="stadium"><div class="arena"><h2>'+(cons?'CONSOLACIÓN':'PLAYOFFS 2026')+'</h2><p>'+label+' · Cuadro fijo</p><div class="rounds">'+
     '<div class="stage"><h3>Cuartos · S15</h3>'+card(b.q1)+card(b.q2)+'</div>'+
     '<div class="stage"><h3>Semifinales · S16</h3>'+card(b.s1,"",cons?"Ganador 10.º vs. 11.º":"Ganador 4.º vs. 5.º")+card(b.s2,"",cons?"Ganador 9.º vs. 12.º":"Ganador 3.º vs. 6.º")+'</div>'+
@@ -385,17 +388,17 @@ function advancedModule(ctx, fallback) {
   const html='<section class="panel">'+head("WHO NEEDS WHAT","Últimas dos jornadas · W"+(a.lastWeek+1)+"–W14 · "+lim.toLocaleString()+" combinaciones de victorias y derrotas")+'<div class="jb-scenarios">'+cards.join("")+'</div><div class="note">Garantías conservadoras por récord, suponiendo que los partidos pendientes no terminan empatados: un empate en victorias se trata como un desempate todavía abierto. Las condiciones mostradas son ejemplos suficientes, no necesariamente todas las rutas. Las fracciones cuentan combinaciones, no probabilidades. No se incluyen empates de partidos futuros; el simulador permite introducirlos.</div></section>';
   scenarioCache={key,html};return html;
  }
- function readConsolationDraft(standings){
+ function readConsolationDraft(standings,titleGames=null){
   const ranked=seedSort(standings), games=[];
   if(ranked.length!==14||ranked.some(t=>t.g!==14)||new Set(ranked.map(t=>[2*t.w+t.t,t.pf].join("/"))).size!==14)return games;
   let scores;
-  try{scores=JSON.parse(sessionStorage.getItem("jaba_2026_consolation_draft"))}catch{return games}
+  try{scores=JSON.parse(sessionStorage.getItem(titleGames?"jaba_2026_placement_draft":"jaba_2026_consolation_draft"))}catch{return games}
   function points(value){
    const s=String(value??"").trim().replace(",",".");
    return /^-?\d{1,4}(?:\.\d{1,2})?$/.test(s)&&Math.abs(Number(s))<=1000?Math.round(Number(s)*100):null;
   }
-  for(const keys of [["q1","q2"],["s1","s2","eleventh"],["final","ninth"]]){
-   const model=bracketModel(ranked,games,6);
+  for(const keys of titleGames?[["fifth"]]:[["q1","q2"],["s1","s2","eleventh"],["final","ninth"]]){
+   const model=titleGames?bracketModel(ranked,titleGames):bracketModel(ranked,games,6);
    for(const key of keys){
     const {w,x,y}=model[key];
     if(!x||!y)continue;
@@ -408,20 +411,23 @@ function advancedModule(ctx, fallback) {
  }
  async function refreshChampionship(render){
   if(champLoad)return;champLoad=true;
-  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const local=!Array.isArray(d.consolation),cons=local?readConsolationDraft(current):d.consolation;const changed=local!==localConsolation||JSON.stringify(consolationGames)!==JSON.stringify(cons)||JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;localConsolation=local;consolationGames=cons;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
+  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const local=!Array.isArray(d.consolation),cons=local?readConsolationDraft(current):d.consolation;const localFifth=!Array.isArray(d.placement),fifth=localFifth?readConsolationDraft(current,d.games):d.placement;const changed=localFifth!==localPlacement||JSON.stringify(fifth)!==JSON.stringify(placementGames)||local!==localConsolation||JSON.stringify(consolationGames)!==JSON.stringify(cons)||JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;localPlacement=localFifth;placementGames=fifth;localConsolation=local;consolationGames=cons;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
  }
  function playoffStatus(ranked){
   const status=new Map(ranked.map((t,i)=>[t.id,i>=12?"Sin postemporada":(i<6?"Campeonato":"Consolación")+([0,1,6,7].includes(i)?" · Bye S15":" · Cuartos")]));
   for(const offset of [0,6]){
-   const b=bracketModel(ranked,offset?consolationGames:championshipGames,offset);
+   const b=bracketModel(ranked,offset?consolationGames:championshipGames.concat(placementGames),offset);
    const name=offset?"Consolación":"Campeonato";
    for(const m of [b.q1,b.q2,b.s1,b.s2]){
     if(!m.winner)continue;
     status.set(m.winner.id,name+(m.w===15?" · Semifinal":" · Final"));
     status.set(b.loser(m).id,m.w===15?(offset?"Por el 11.º":"5.º o 6.º"):(offset?"Por el 9.º":"3.º o 4.º"));
    }
-   for(const [m,pos] of [[b.final,offset+1],[b.ninth,9],[b.eleventh,11]]){
+   for(const [m,pos] of (offset?[[b.final,7],[b.ninth,9],[b.eleventh,11]]:[[b.final,1],[b.fifth,5]])){
     if(!m.winner)continue;
+    if(pos===5&&localPlacement){
+     status.set(m.winner.id,"5.º · Borrador");status.set(b.loser(m).id,"6.º · Borrador");continue;
+    }
     status.set(m.winner.id,pos===1?"Campeón":pos+".º puesto");
     status.set(b.loser(m).id,pos===1?"Subcampeón":(pos+1)+".º puesto");
    }
