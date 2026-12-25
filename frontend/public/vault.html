@@ -216,10 +216,10 @@ function advancedModule(ctx, fallback) {
   try{const ss=S.filter(x=>x.y===2026),mp=new Map(ss.map(x=>[x.team.trim().toLowerCase(),x.n])),weeks=await Promise.all(Array.from({length:14},(_,i)=>i+1).map(async w=>{const r=await fetch(api.replace(/\/$/,"")+`/weeks/${w}/matchups`,{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);return (await r.json()).map(x=>({w,a:mp.get(x.team_a.trim().toLowerCase()),b:mp.get(x.team_b.trim().toLowerCase())}))}));const flat=weeks.flat();if(weeks.some(x=>x.length!==7)||flat.some(x=>!x.a||!x.b)||weeks.some(x=>new Set(x.flatMap(m=>[m.a,m.b])).size!==14))throw Error("Calendario incompleto");liveSchedule=flat;sim={};simPoints={};source="Calendario actual de Pick'em (API)";cache=null;err=""}catch(e){err="No se pudo verificar el calendario en vivo; se usa la copia del repositorio."}finally{loading=false;render()}
  }
 
- let championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
+ let consolationGames=[],championshipGames=[],champLoad=false,champError="",champFetched=false,scenarioCache=null;
  const seedSort=ss=>ss.slice().sort((a,b)=>(b.w+b.t/2)-(a.w+a.t/2)||b.pf-a.pf||a.id-b.id);
- function bracketModel(ss,games){
-  const ranked=ss.slice(0,6).map((x,i)=>({...x,seed:i+1})),[a,b,c,d,e,g]=ranked;
+ function bracketModel(ss,games,offset=0){
+  const ranked=ss.slice(offset,offset+6).map((x,i)=>({...x,seed:offset+i+1})),[a,b,c,d,e,g]=ranked;
   const make=(key,w,x,y)=>{
    const game=x&&y?games.find(m=>m.w===w&&((m.ia===x.id&&m.ib===y.id)||(m.ib===x.id&&m.ia===y.id))):null;
    const winner=game?(game.win===1?game.ia:game.win===2?game.ib:null):null;
@@ -227,7 +227,9 @@ function advancedModule(ctx, fallback) {
   };
   const q1=make("q1",15,d,e),q2=make("q2",15,c,g);
   const s1=make("s1",16,a,q1.winner),s2=make("s2",16,b,q2.winner),final=make("final",17,s1.winner,s2.winner);
-  return {q1,q2,s1,s2,final,champion:final.winner};
+  const loser=m=>m.winner?(m.x===m.winner?m.y:m.x):null;
+  const eleventh=make("eleventh",16,loser(q1),loser(q2)),ninth=make("ninth",17,loser(s1),loser(s2));
+  return {q1,q2,s1,s2,final,champion:final.winner,eleventh,ninth,loser};
  }
 
  // 2026 team ID -> Yahoo avatar URL, from the archived HTML logo inventory.
@@ -238,10 +240,10 @@ function advancedModule(ctx, fallback) {
   return '<span class="jb-crest" aria-hidden="true"><span>'+esc(initials)+'</span>'+(url?'<img src="'+esc(url)+'" alt="" width="90" height="90" decoding="async" referrerpolicy="no-referrer" onerror="this.hidden=true">':'')+'</span>';
  }
 
- function championshipBracket(ss,games,provisional=false){
+ function championshipBracket(ss,games,provisional=false,cons=false){
   if(ss.length!==14)return "";
-  const b=bracketModel(ss,games);
-  const label=provisional?"Proyección provisional":b.champion?"Finalizado":games.length?"Campeonato en curso":"Cuadro de campeonato";
+  const b=bracketModel(ss,games,cons?6:0);
+  const label=provisional?"Proyección provisional":b.champion?"Finalizado":games.length?"En curso":cons?"Puestos 7.º a 12.º":"Cuadro de campeonato";
   function team(t,m,placeholder){
    if(!t)return '<div class="contender">'+teamCrest(null)+'<b>–</b><div>'+esc(placeholder)+'</div><strong>–</strong></div>';
    const score=m.game?p(m.game.ia===t.id?m.game.sa:m.game.sb):"—";
@@ -250,12 +252,16 @@ function advancedModule(ctx, fallback) {
   function card(m,first,second){
    return '<article class="duel">'+team(m.x,m,first)+team(m.y,m,second)+'</article>';
   }
-  const champion=b.champion?'Campeón 2026 · '+esc(b.champion.n):games.length+'/5 cruces finalizados';
-  return '<section class="stadium"><div class="arena"><h2>PLAYOFFS 2026</h2><p>'+label+' · Cuadro fijo</p><div class="rounds">'+
+  const champion=b.champion?(cons?'7.º puesto · ':'Campeón 2026 · ')+esc(b.champion.n):games.length+'/'+(cons?7:5)+' cruces finalizados';
+  const extra=cons?'<section class="panel">'+head("Partidos de clasificación","Consolación · 9.º al 12.º puesto")+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:20px">'+
+    '<div><h3>11.º puesto · S16</h3>'+card(b.eleventh,"Perdedor 10.º vs. 11.º","Perdedor 9.º vs. 12.º")+'</div>'+
+    '<div><h3>9.º puesto · S17</h3>'+card(b.ninth,"Perdedor semifinal 1","Perdedor semifinal 2")+'</div></div></section>':"";
+  return '<section class="stadium"><div class="arena"><h2>'+(cons?'CONSOLACIÓN':'PLAYOFFS 2026')+'</h2><p>'+label+' · Cuadro fijo</p><div class="rounds">'+
     '<div class="stage"><h3>Cuartos · S15</h3>'+card(b.q1)+card(b.q2)+'</div>'+
-    '<div class="stage"><h3>Semifinales · S16</h3>'+card(b.s1,"1.º","Ganador 4.º vs. 5.º")+card(b.s2,"2.º","Ganador 3.º vs. 6.º")+'</div>'+
+    '<div class="stage"><h3>Semifinales · S16</h3>'+card(b.s1,"",cons?"Ganador 10.º vs. 11.º":"Ganador 4.º vs. 5.º")+card(b.s2,"",cons?"Ganador 9.º vs. 12.º":"Ganador 3.º vs. 6.º")+'</div>'+
     '<div class="stage"><h3>Final · S17</h3>'+card(b.final,"Ganador semifinal 1","Ganador semifinal 2")+'</div>'+
-    '</div></div><div class="stadium-bar"><strong>'+champion+'</strong><a href="#noticias">Noticias de la fecha →</a></div></section>';
+    '</div></div><div class="stadium-bar"><strong>'+champion+'</strong><a href="#noticias">Noticias de la fecha →</a></div></section>'+extra;
  }
 
  let newsWeek=0;
@@ -381,11 +387,30 @@ function advancedModule(ctx, fallback) {
  }
  async function refreshChampionship(render){
   if(champLoad)return;champLoad=true;
-  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const changed=JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
+  try{const r=await fetch(api.replace(/\/$/,"")+"/history/championship",{headers:{Authorization:"Bearer "+token},cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const d=await r.json();if(!Array.isArray(d.games)||!Array.isArray(d.standings))throw Error("Respuesta inválida");const current=S.filter(x=>x.y===2026),newWeek=Math.min(...d.standings.map(x=>x.g)),oldWeek=Math.min(...current.map(x=>x.g));if(newWeek>oldWeek){location.reload();return}const cons=d.consolation||[];const changed=JSON.stringify(consolationGames)!==JSON.stringify(cons)||JSON.stringify(championshipGames)!==JSON.stringify(d.games)||!champFetched||champError;consolationGames=cons;championshipGames=d.games;champFetched=true;champError="";if(changed)render()}catch(e){if(!champError){champError="No se pudo consultar el cuadro del servidor ("+e.message+").";render()}}finally{champLoad=false}
+ }
+ function playoffStatus(ranked){
+  const status=new Map(ranked.map((t,i)=>[t.id,i>=12?"Sin postemporada":(i<6?"Campeonato":"Consolación")+([0,1,6,7].includes(i)?" · Bye S15":" · Cuartos")]));
+  for(const offset of [0,6]){
+   const b=bracketModel(ranked,offset?consolationGames:championshipGames,offset);
+   const name=offset?"Consolación":"Campeonato";
+   for(const m of [b.q1,b.q2,b.s1,b.s2]){
+    if(!m.winner)continue;
+    status.set(m.winner.id,name+(m.w===15?" · Semifinal":" · Final"));
+    status.set(b.loser(m).id,m.w===15?(offset?"Por el 11.º":"5.º o 6.º"):(offset?"Por el 9.º":"3.º o 4.º"));
+   }
+   for(const [m,pos] of [[b.final,offset+1],[b.ninth,9],[b.eleventh,11]]){
+    if(!m.winner)continue;
+    status.set(m.winner.id,pos===1?"Campeón":pos+".º puesto");
+    status.set(b.loser(m).id,pos===1?"Subcampeón":(pos+1)+".º puesto");
+   }
+  }
+  return status;
  }
  function finalPlayoffs(ss){
   const ranked=seedSort(ss),ties=new Set(ranked.map(x=>(2*x.w+x.t)+":"+x.pf)).size!==ranked.length;
-  return '<div class="filters"><button class="action" id="jb-reload">Actualizar resultados</button><span class="muted">Actualización automática cada 60 segundos.</span></div>'+(champError?'<div class="note">'+esc(champError)+'</div>':'')+(ties?'<div class="note">Hay un empate exacto de récord y PF. Verifica seeds oficiales de Yahoo; el cuadro no se confirma automáticamente.</div>':"")+championshipBracket(ranked,championshipGames,ties)+ '<section class="panel">'+head("Seeds de temporada regular","W14 · clasificación por récord y PF") +table(["Seed","Manager","Equipo","Récord","PF","Estado"],ranked.map((x,i)=>[i+1,ml(x.n),'<span class="jb-table-team">'+teamCrest(x)+esc(x.team)+'</span>',x.w+"–"+x.d+(x.t?"–"+x.t:""),p(x.pf),i<2?"Bye W15":i<6?"Playoffs":"Fuera del campeonato"]))+'</section><div class="note">Solo el cuadro por el título. Los marcadores aparecen al importar jornadas definitivas; no son datos en vivo de Yahoo. El histórico de la liga y el Pick’em se conservan sin cambios.</div>';
+  const status=playoffStatus(ranked);
+  return '<div class="filters"><button class="action" id="jb-reload">Actualizar resultados</button><span class="muted">Actualización automática cada 60 segundos.</span></div>'+(champError?'<div class="note">'+esc(champError)+'</div>':'')+(ties?'<div class="note">Hay un empate exacto de récord y PF. Verifica seeds oficiales de Yahoo; el cuadro no se confirma automáticamente.</div>':"")+championshipBracket(ranked,championshipGames,ties)+championshipBracket(ranked,consolationGames,ties,true)+ '<section class="panel">'+head("Seeds de temporada regular","W14 · clasificación por récord y PF") +table(["Seed","Manager","Equipo","Récord","PF","Estado"],ranked.map((x,i)=>[i+1,ml(x.n),'<span class="jb-table-team">'+teamCrest(x)+esc(x.team)+'</span>',x.w+"–"+x.d+(x.t?"–"+x.t:""),p(x.pf),status.get(x.id)]))+'</section><div class="note">Ambos cuadros se actualizan con los resultados confirmados. El histórico de la liga y el Pick’em se conservan sin cambios.</div>';
  }
 
  function playoffs(){
@@ -458,5 +483,6 @@ const app=document.querySelector('#app'),renderers={inicio:home,hall,rankings,re
 function render(){stats=compute();document.querySelector('#nav').innerHTML=(adminKey?[...tabs,...adminTabs]:tabs).map(([id,n,d])=>`<a href="#${id}" class="${id===tab?'active':''}" ${id===tab?'aria-current="page"':''}>${icon(d)}${n}</a>`).join('');document.querySelector('#crumb').textContent=([...tabs,...adminTabs].find(x=>x[0]===tab)||['','Inicio'])[1];const toggle=document.querySelector('#toggle');toggle.setAttribute('aria-pressed',String(include));toggle.textContent=include?'2026 incluido':'Incluir 2026';app.innerHTML=renderers[tab]();if(adminKey&&tab!=='admin-lab'&&adminIds.has(tab))app.insertAdjacentHTML('afterbegin','<div class="filters"><span class="tiny">ADMIN LAB · PRIVADO</span><button class="action" id="admin-lab-lock">Cerrar laboratorio</button></div>');}
 let scheduleRequested=false;function route(){let id=location.hash.slice(1).split('/')[0];tab=Object.prototype.hasOwnProperty.call(renderers,id)?id:'inicio';if(adminIds.has(tab)&&tab!=='admin-lab'&&!adminKey)tab='inicio';render();if(adminKey&&adminIds.has(tab)&&tab!=='admin-lab')analytics2.load(render);if((tab==='playoff'||tab==='noticias')){adv.refreshChampionship(()=>{if((tab==='playoff'||tab==='noticias'))render()});if(tab==="playoff"&&!scheduleRequested&&S.filter(x=>x.y===2026).some(x=>x.g<14)){scheduleRequested=true;adv.click('adv-refresh',render)}}window.scrollTo(0,0)}
 function goManager(n){profile=n;if(tab==='managers')render();else location.hash='managers';window.scrollTo(0,0)}
+window.addEventListener('storage',e=>{if(e.key==='jaba_playoff_update'&&(tab==='playoff'||tab==='noticias'))adv.refreshChampionship(render)});
 window.addEventListener('hashchange',route);setInterval(()=>{if((tab==='playoff'||tab==='noticias')&&document.visibilityState!=='hidden')adv.refreshChampionship(()=>{if((tab==='playoff'||tab==='noticias'))render()})},60000);document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='admin-lab-lock'){lockLab();return}if(adminKey&&tab==='admin-lab'&&(b.id==='jb-admin-preview'||b.id==='jb-admin-confirm')){championshipImport(b.id==='jb-admin-confirm');return}if((adminKey&&adminIds.has(tab)&&analytics2.click(b,render))||extra.click(b.id,render)||adv.click(b.id,render))return;if(b.id==='toggle'){include=!include;render()}else if(b.dataset.manager)goManager(b.dataset.manager);else if(b.dataset.week){week=+b.dataset.week;render()}});document.addEventListener('change',e=>{if(adminKey&&adminIds.has(tab)&&e.target.id==='a2-file'){analytics2.fileChange(e,render);return}if(adminKey&&adminIds.has(tab)&&analytics2.change(e.target.id,e.target.value)){render();return}if(e.target.id==='adv-draft-import'){extra.input(e,render);return}let v=e.target.value;if(extra.change(e.target.id,v)||adv.change(e.target.id,v)){render();return}switch(e.target.id){case 'sort':sort=v;break;case 'direction':desc=v==='desc';break;case 'query':query=v;break;case 'metric':metric=v;break;case 'recordScope':recordScope=v;break;case 'ra':ra=v;if(ra===rb)rb=names.find(n=>n!==ra);break;case 'rb':rb=v;break;case 'rivalScope':rivalScope=v;break;case 'season':season=+v;week=1;break;case 'profile':profile=v;break;case 'profilePhase':profilePhase=v;break;default:return}render()});document.addEventListener('input',e=>{if(e.target.id==='query'){query=e.target.value;const wrap=document.createElement('div');wrap.innerHTML=rankings();document.querySelector('#rank-table').innerHTML=wrap.querySelector('#rank-table').innerHTML;document.querySelector('.filters .muted').textContent=wrap.querySelector('.filters .muted').textContent;}});route();
 }catch(e){const app=document.getElementById('app');document.getElementById('snapshotText').textContent='Histórico no disponible';app.textContent=e.message+' ';const retry=document.createElement('button');retry.type='button';retry.textContent='Reintentar';retry.onclick=()=>location.reload();app.append(retry);const link=document.createElement('a');link.href='/';link.textContent=' Volver a Pick’em';app.append(link);}})();</script></body></html>
