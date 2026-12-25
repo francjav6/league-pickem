@@ -191,23 +191,26 @@ function Scoreboard({ data }) {
 
 const playoffRounds = { 15: "Cuartos", 16: "Semifinales", 17: "Final" };
 
-function playoffPairs({ standings, games }, week) {
+function playoffPairs({ standings, games }, week, consolation = false) {
   const seeds = [...standings].sort((a,b) => a.rank - b.rank);
   if (seeds.length !== 14 || seeds.some(t => t.g !== 14))
     throw new Error("Completa la temporada regular hasta la semana 14 para habilitar los playoffs.");
   if (new Set(seeds.map(t => [2*t.w+t.t, t.pf].join("/"))).size !== seeds.length)
     throw new Error("Hay un empate en récord y puntos. Verifica las posiciones oficiales.");
-  function winner(round, pair) {
+  if (consolation) seeds.splice(0,6);
+  function winner(round, pair, loser = false) {
     const ids = pair.map(t => t.id);
     const game = games.find(g => g.w === round && ids.includes(g.ia) && ids.includes(g.ib));
     if (!game || ![1,2].includes(game.win))
       throw new Error("Primero guarda los resultados de " + playoffRounds[round] + ".");
-    return pair.find(t => t.id === (game.win === 1 ? game.ia : game.ib));
+    return pair.find(t => t.id === (game.win === (loser ? 2 : 1) ? game.ia : game.ib));
   }
   const quarters = [[seeds[3],seeds[4]], [seeds[2],seeds[5]]];
   if (week === 15) return quarters;
   const semis = quarters.map((pair,i) => [seeds[i], winner(15, pair)]);
-  return week === 16 ? semis : [semis.map(pair => winner(16, pair))];
+  const pairs = week === 16 ? semis : [semis.map(pair => winner(16, pair))];
+  if (consolation) pairs.push((week === 16 ? quarters : semis).map(pair => winner(week-1, pair, true)));
+  return pairs;
 }
 
 function playoffScore(value) {
@@ -233,7 +236,19 @@ function playoffBody(week, pairs, scores) {
     <body><section>Week ${week} Matchups<span>Final results</span><p>Championship Bracket</p><ul>${rows}</ul></section></body></html>`;
 }
 
-function PlayoffResults({ adminKey, setAdminKey }) {
+function PlayoffResults(props) {
+  const [consolation, setConsolation] = useState(false);
+  return <>
+    <div className="admin-week-row">
+      <button aria-pressed={!consolation} className={!consolation ? "primary" : ""} onClick={() => setConsolation(false)}>Campeonato</button>
+      <button aria-pressed={consolation} className={consolation ? "primary" : ""} onClick={() => setConsolation(true)}>Consolación</button>
+    </div>
+    <PlayoffForm key={String(consolation)} {...props} consolation={consolation} />
+  </>;
+}
+
+function PlayoffForm({ adminKey, setAdminKey, consolation }) {
+  const bracket = consolation ? "consolation" : "championship";
   const [data, setData] = useState(null);
   const [week, setWeek] = useState(15);
   const [scores, setScores] = useState({});
@@ -247,6 +262,10 @@ function PlayoffResults({ adminKey, setAdminKey }) {
     setPreview(null);
     try {
       const current = await api("/history/championship");
+      if (consolation) {
+        if (!Array.isArray(current.consolation)) throw new Error("El servidor aún no ha habilitado la consolación. Actualiza el cuadro en unos minutos.");
+        current.games = current.consolation;
+      }
       setData(current);
       setWeek([15,16,17].find(w => !current.games.some(g => g.w === w)) || 17);
     } catch (e) { setError(e.message); }
@@ -257,7 +276,7 @@ function PlayoffResults({ adminKey, setAdminKey }) {
   const saved = data?.games.filter(g => g.w === week) || [];
   let pairs = [], blocked = "";
   if (data && !saved.length) {
-    try { pairs = playoffPairs(data, week); }
+    try { pairs = playoffPairs(data, week, consolation); }
     catch (e) { blocked = e.message; }
   }
 
@@ -267,10 +286,12 @@ function PlayoffResults({ adminKey, setAdminKey }) {
     setError("");
     setBusy(true);
     try {
-      const body = playoffBody(week, pairs, scores[week] || {});
-      const headers = { "X-Admin-Key": adminKey, "Content-Type": "text/html" };
+      const body = consolation ? JSON.stringify(pairs.map(([a,b]) => ({
+        ia:a.id, ib:b.id, sa:playoffScore(scores[week]?.[a.id]), sb:playoffScore(scores[week]?.[b.id])
+      }))) : playoffBody(week, pairs, scores[week] || {});
+      const headers = { "X-Admin-Key": adminKey, "Content-Type": consolation ? "application/json" : "text/html" };
       if (confirming) headers["X-Import-Digest"] = preview.digest;
-      const response = await api(`/admin/championship/${week}/${confirming ? "confirm" : "preview"}`, {
+      const response = await api(`/admin/${bracket}/${week}/${confirming ? "confirm" : "preview"}`, {
         method: "POST", headers, body
       });
       if (response.week !== week || response.games?.length !== pairs.length ||
@@ -280,6 +301,7 @@ function PlayoffResults({ adminKey, setAdminKey }) {
               g.sa === playoffScore(scores[week][a.id]) && g.sb === playoffScore(scores[week][b.id]);
           })) throw new Error("La respuesta no coincide con los cruces. Actualiza el cuadro.");
       if (response.already_imported || (confirming && response.saved)) {
+        localStorage.setItem("jaba_playoff_update",String(Date.now()));
         setData({ ...data, games: [...data.games, ...response.games] });
         setPreview(null);
       } else if (!confirming && response.digest) {
@@ -292,7 +314,8 @@ function PlayoffResults({ adminKey, setAdminKey }) {
   return (
     <section className="panel">
       <span className="eyebrow">JABA 2026 · Carga manual</span>
-      <h2>Resultados de playoffs</h2>
+      <h2>{consolation ? "Consolación · 7.º al 12.º" : "Campeonato · Playoffs"}</h2>
+      <p><a style={{color:"inherit"}} href="/vault.html#playoff" onClick={() => sessionStorage.setItem("jaba_vault_api", API)}>Ver Playoff Picture →</a></p>
       <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
         {[15,16,17].map(w => (
           <button key={w} disabled={busy} aria-pressed={week === w} className={week === w ? "primary" : ""}
@@ -309,6 +332,9 @@ function PlayoffResults({ adminKey, setAdminKey }) {
       {blocked && <p className="muted">{blocked}</p>}
       {pairs.map((pair,i) => (
         <div key={week+"-"+i} style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:14,margin:"20px 0"}}>
+          {consolation && week > 15 && <strong style={{gridColumn:"1 / -1"}}>
+            {week === 16 ? (i === 2 ? "Por el 11.º puesto" : "Semifinal " + (i+1)) : (i ? "Por el 9.º puesto" : "Final por el 7.º puesto")}
+          </strong>}
           {pair.map(t => (
             <label key={t.id}>
               <strong>#{t.rank} {t.n}</strong>
@@ -337,7 +363,7 @@ function PlayoffResults({ adminKey, setAdminKey }) {
       {pairs.length > 0 && <>
         <p className="muted">{!adminKey ? "Introduce la clave de administrador." : preview
           ? "Comprueba los ganadores. Una vez guardada, la ronda no se puede sobrescribir."
-          : "Introduce solo los resultados definitivos del cuadro de campeonato."}</p>
+          : "Introduce los resultados definitivos de todos los cruces de esta ronda."}</p>
         <button className="primary" disabled={busy || !adminKey} onClick={() => submit(Boolean(preview))}>
           {preview ? "Confirmar y guardar " : "Previsualizar "}{playoffRounds[week].toLowerCase()}
         </button>
